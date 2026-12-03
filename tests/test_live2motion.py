@@ -1,0 +1,152 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import live2motion as l2m
+import live2motion_workflow as workflow
+
+
+def motion_photo_bytes(samsung=True):
+    jpeg = b"\xff\xd8" + b"J" * 1500 + b"\xff\xd9"
+    mp4 = b"\x00\x00\x00\x18ftypmp42" + b"M" * 24
+    tail = l2m.samsung_trailer(mp4) if samsung else mp4
+    padding = len(tail) - len(mp4) - (8 + len(l2m.SEF_NAME)) if samsung else 0
+    return l2m.insert_xmp(jpeg, l2m.build_xmp(len(mp4), padding=padding)) + tail
+
+
+class VerificationTests(unittest.TestCase):
+    def test_verifies_google_and_samsung_motion_photos(self):
+        l2m.verify(motion_photo_bytes(False), samsung=False)
+        l2m.verify(motion_photo_bytes(True), samsung=True)
+
+    def test_rejects_plain_jpeg_as_completed_motion_photo(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "plain.jpg"
+            path.write_bytes(b"\xff\xd8" + b"J" * 1600)
+            self.assertFalse(workflow.looks_complete(path, samsung=False))
+
+
+class ArchiveTests(unittest.TestCase):
+    def make_pair(self, folder):
+        photo = folder / "IMG_0001.HEIC"
+        mov = folder / "IMG_0001.MOV"
+        photo.write_bytes(b"photo-original")
+        mov.write_bytes(b"video-original" * 20)
+        return photo, mov
+
+    def test_archives_both_files_then_removes_source_pair(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "source"
+            root.mkdir()
+            photo, mov = self.make_pair(root)
+            dest, video, note = workflow.archive_original_pair(
+                photo, mov, Path(td) / "out" / "Original_Pairs", root
+            )
+            self.assertEqual(note, "")
+            self.assertFalse(photo.exists())
+            self.assertFalse(mov.exists())
+            self.assertEqual(dest.read_bytes(), b"photo-original")
+            self.assertEqual(video.read_bytes(), b"video-original" * 20)
+
+    def test_existing_archive_names_are_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "source"
+            root.mkdir()
+            photo, mov = self.make_pair(root)
+            archive = Path(td) / "out" / "Original_Pairs"
+            archive.mkdir(parents=True)
+            (archive / photo.name).write_bytes(b"older-photo")
+            (archive / mov.name).write_bytes(b"older-video")
+            dest, video, _ = workflow.archive_original_pair(photo, mov, archive, root)
+            self.assertEqual(dest.name, "IMG_0001_2.HEIC")
+            self.assertEqual(video.name, "IMG_0001_2.MOV")
+            self.assertEqual((archive / photo.name).read_bytes(), b"older-photo")
+
+    def test_archive_copy_failure_keeps_original_pair(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "source"
+            root.mkdir()
+            photo, mov = self.make_pair(root)
+            archive = Path(td) / "out" / "Original_Pairs"
+            real_copy = workflow.shutil.copy2
+            calls = 0
+
+            def fail_second(src, dst):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated copy failure")
+                return real_copy(src, dst)
+
+            with mock.patch.object(workflow.shutil, "copy2", side_effect=fail_second):
+                with self.assertRaises(OSError):
+                    workflow.archive_original_pair(photo, mov, archive, root)
+            self.assertTrue(photo.exists())
+            self.assertTrue(mov.exists())
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_dry_run_does_not_convert_or_move_originals(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "source"
+            root.mkdir()
+            photo = root / "IMG_1001.jpg"
+            mov = root / "IMG_1001.MOV"
+            photo.write_bytes(b"photo")
+            mov.write_bytes(b"video")
+            out = Path(td) / "output"
+            argv = ["live2motion.py", str(root), "-o", str(out), "--dry-run"]
+            with mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(l2m, "find_ffmpeg", side_effect=AssertionError("dry run should not need ffmpeg")):
+                workflow.main()
+            self.assertTrue(photo.exists())
+            self.assertTrue(mov.exists())
+            manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["records"][-1]["status"], "planned")
+            self.assertTrue((out / "conversion_report.csv").is_file())
+
+    def test_resume_archives_originals_when_verified_output_already_exists(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "source"
+            root.mkdir()
+            photo = root / "IMG_1001.jpg"
+            mov = root / "IMG_1001.MOV"
+            photo.write_bytes(b"photo-original")
+            mov.write_bytes(b"video-original")
+            out = base / "output"
+            motion = out / "Motion_Photos"
+            motion.mkdir(parents=True)
+            (motion / "IMG_1001.jpg").write_bytes(motion_photo_bytes())
+            argv = ["live2motion.py", str(root), "-o", str(out)]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(l2m, "find_ffmpeg", return_value="ffmpeg"):
+                workflow.main()
+            self.assertFalse(photo.exists())
+            self.assertFalse(mov.exists())
+            self.assertTrue((out / "Original_Pairs" / photo.name).is_file())
+            manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
+            pair = next(item for item in manifest["records"] if item["type"] == "pair")
+            self.assertEqual(pair["status"], "already_converted")
+
+    def test_manifest_merge_preserves_prior_records(self):
+        previous = [{"type": "pair", "photo": "a.jpg", "video": "a.MOV", "status": "converted"}]
+        current = [{"type": "unmatched_photo", "photo": "normal.jpg", "status": "unmatched"}]
+        merged = workflow.merge_records(previous, current)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["status"], "converted")
+
+    def test_manifest_and_csv_written(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            record = workflow.record("pair", status="planned", message="Ready")
+            workflow.write_reports(out, Path(td) / "source", [record])
+            manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["app_version"], "1.2.0")
+            self.assertTrue((out / "conversion_report.csv").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
