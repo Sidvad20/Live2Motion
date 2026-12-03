@@ -184,7 +184,7 @@ class App(tk.Tk):
 
     def set_progress(self, done, total):
         self.bar.configure(value=100.0 * done / max(total, 1))
-        self.status.set(f"{done} of {total} converted")
+        self.status.set(f"{done} of {total} processed")
 
     # ---- run / cancel
     def start(self):
