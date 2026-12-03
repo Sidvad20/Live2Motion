@@ -192,7 +192,7 @@ class App(tk.Tk):
             messagebox.showerror("Output folder error", f"Could not create output folder:\n{out}\n\n{e}")
             return
 
-        if not SCRIPT.exists():
+        if not getattr(sys, "frozen", False) and not SCRIPT.exists():
             messagebox.showerror("Script missing", f"Put live2motion.py in the same folder as this file.\n\n{SCRIPT}")
             return
         try:
@@ -204,7 +204,13 @@ class App(tk.Tk):
             return
 
         self._save()
-        cmd = [sys.executable, str(SCRIPT), str(folder), "-o", str(out), "-j", str(workers), "--gui"]
+        worker_args = [str(folder), "-o", str(out), "-j", str(workers), "--gui"]
+        if getattr(sys, "frozen", False):
+            # Re-enter the bundled EXE in worker mode; its entry point dispatches
+            # this request to live2motion.main().
+            cmd = [sys.executable, "--l2m-worker", *worker_args]
+        else:
+            cmd = [sys.executable, str(SCRIPT), *worker_args]
         if self.h264.get():
             cmd.append("--h264")
         if not self.samsung.get():
@@ -294,4 +300,20 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    import multiprocessing
+    multiprocessing.freeze_support()
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--l2m-worker":
+        sys.argv = [sys.argv[0], *sys.argv[2:]]
+        from live2motion import main as converter_main
+        converter_main()
+    elif len(sys.argv) > 1 and sys.argv[1] == "--l2m-self-test":
+        import imageio_ffmpeg
+        import pillow_heif  # noqa: F401
+        from PIL import Image  # noqa: F401
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        subprocess.run([ffmpeg, "-version"], check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        print("SELF-TEST OK: GUI dependencies and bundled FFmpeg are available.")
+    else:
+        App().mainloop()

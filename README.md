@@ -19,16 +19,24 @@ Live2Motion takes a matching still image and video (for example, `.HEIC` + `.MOV
 ## Requirements
 
 - Windows 10/11 recommended for the desktop GUI
-- Python 3.9 or newer
-- FFmpeg available on `PATH`, or `ffmpeg.exe` placed beside `live2motion.py`
+- Python 3.10 or newer for running from source
 - Python packages listed in `requirements.txt`
+- FFmpeg is supplied by `imageio-ffmpeg`; an existing FFmpeg on `PATH` takes priority
 
-## Install
+## Run the portable Windows app
 
-1. Install [Python](https://www.python.org/downloads/) and enable **Add Python to PATH** during setup.
-2. Install [FFmpeg](https://ffmpeg.org/). On Windows, you can use `winget install ffmpeg` from Terminal, or place `ffmpeg.exe` next to the converter script.
-3. Download this repository using **Code → Download ZIP**, then extract it.
-4. Open Terminal in the extracted project folder and run:
+1. Open [GitHub Releases](https://github.com/Sidvad20/Live2Motion/releases).
+2. Download `Live2Motion-Windows-x64-vX.Y.Z.zip`.
+3. Extract the ZIP to a folder.
+4. Double-click `Live2Motion.exe`.
+
+The portable package includes its Python runtime, HEIC support, and FFmpeg. No separate Python or FFmpeg installation is required.
+
+## Run from source
+
+1. Install [Python 3.10+](https://www.python.org/downloads/) and enable **Add Python to PATH** during setup.
+2. Download this repository using **Code → Download ZIP**, then extract it.
+3. Open Terminal in the extracted project folder and run:
 
    ```powershell
    python -m pip install -r requirements.txt

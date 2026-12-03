@@ -1,0 +1,66 @@
+name: Build portable Windows release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies and packager
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.22.3
+
+      - name: Check source syntax
+        run: python -m py_compile live2motion.py live2motion_gui.py
+
+      - name: Build portable application
+        run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
+
+      - name: Smoke-test packaged application
+        shell: pwsh
+        run: |
+          & ".\dist\Live2Motion\Live2Motion.exe" --l2m-self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaged application self-test failed." }
+
+      - name: Add documentation and license notices
+        shell: pwsh
+        run: |
+          Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
+          New-Item -ItemType Directory -Force ".\release" | Out-Null
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "manual-build" }
+          Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Live2Motion-Windows-x64
+          path: release/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          name: Live2Motion ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release/*.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

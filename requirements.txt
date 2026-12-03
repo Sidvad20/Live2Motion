@@ -1,2 +1,3 @@
 pillow
 pillow-heif
+imageio-ffmpeg==0.8.2
