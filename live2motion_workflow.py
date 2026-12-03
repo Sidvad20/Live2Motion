@@ -119,6 +119,10 @@ def make_record(kind, photo=None, mov=None, output=None, status="", message="", 
     }
 
 
+# Stable helper name used by the regression tests and report consumers.
+record = make_record
+
+
 def write_reports(out_root, source_root, records):
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = {
