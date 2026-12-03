@@ -44,6 +44,25 @@ jobs:
           & ".\dist\Live2MotionConsole\Live2MotionConsole.exe" --l2m-self-test
           if ($LASTEXITCODE -ne 0) { throw "Packaged runtime or FFmpeg self-test failed." }
 
+      - name: Smoke-test actual GUI startup
+        shell: pwsh
+        run: |
+          $appPath = (Resolve-Path ".\dist\Live2Motion\Live2Motion.exe").Path
+          $app = Start-Process -FilePath $appPath -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            $app.Refresh()
+            if ($app.HasExited) {
+              throw "Live2Motion GUI exited during startup with code $($app.ExitCode)."
+            }
+            Write-Host "GUI startup OK: process remained alive for five seconds."
+          }
+          finally {
+            if (-not $app.HasExited) {
+              Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Record FFmpeg build information
         shell: pwsh
         run: |
@@ -76,6 +95,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
           generate_release_notes: true
+          overwrite_files: true
           files: release/*.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
