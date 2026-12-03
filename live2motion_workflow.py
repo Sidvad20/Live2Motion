@@ -60,8 +60,11 @@ def archive_original_pair(photo, mov, archive_root, source_root):
     try:
         shutil.copy2(photo, staged_photo)
         shutil.copy2(mov, staged_mov)
-        if staged_photo.stat().st_size != photo.stat().st_size or staged_mov.stat().st_size != mov.stat().st_size:
-            raise OSError("archive copy size verification failed")
+        if (staged_photo.stat().st_size != photo.stat().st_size
+                or staged_mov.stat().st_size != mov.stat().st_size
+                or not filecmp.cmp(photo, staged_photo, shallow=False)
+                or not filecmp.cmp(mov, staged_mov, shallow=False)):
+            raise OSError("archive copy verification failed")
         staged_photo.replace(photo_dest)
         try:
             staged_mov.replace(mov_dest)
@@ -159,13 +162,15 @@ def write_unpaired(out_root, photos, movs, failures):
 
 
 def non_conflicting_output(path, reserved, samsung):
-    if str(path).casefold() not in reserved and (not path.exists() or looks_complete(path, samsung)):
-        return path
+    if str(path).casefold() not in reserved:
+        if not path.exists() or looks_complete(path, samsung):
+            return path
     index = 2
     while True:
         candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
-        if not candidate.exists() and str(candidate).casefold() not in reserved:
-            return candidate
+        if str(candidate).casefold() not in reserved:
+            if not candidate.exists() or looks_complete(candidate, samsung):
+                return candidate
         index += 1
 
 
