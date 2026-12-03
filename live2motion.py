@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""
+live2motion.py - Convert iPhone Live Photos (photo + .MOV) to Android Motion Photos.
+
+Usage:
+  python live2motion.py FOLDER -o OUT_DIR        # batch: pairs IMG_1234.HEIC/JPG + IMG_1234.MOV
+  python live2motion.py IMG_1.HEIC IMG_1.MOV -o OUT_DIR   # single pair
+
+Options:
+  -o OUT_DIR     output folder (default: ./motion_photos)
+  -j N           parallel workers (default: up to 8)
+  --flat         put every output in one folder (default keeps the input sub-folder layout)
+  --prefix TEXT  add TEXT before every output name (e.g. MVIMG_)
+  --no-samsung   skip the Samsung Gallery trailer (Google Photos only)
+  --h264         re-encode video to H.264 (use if a clip won't play on your phone)
+
+Behaviour:
+  - Output keeps the original name: IMG_1234.HEIC -> IMG_1234.jpg
+  - Every output file is re-opened and verified before it is kept.
+  - Re-running skips finished files, so an interrupted run can resume.
+  - Photos with no matching .MOV (and the reverse) are listed in OUT_DIR/unpaired.txt
+  - Originals are never modified.
+
+Requirements:
+  - ffmpeg on PATH (or ffmpeg / ffmpeg.exe placed next to this script)
+  - pip install pillow pillow-heif     (pillow-heif only needed for HEIC photos)
+
+Always test a few results on your own phone before converting a large library.
+"""
+import argparse, datetime, io, os, re, shutil, struct, subprocess, sys, tempfile
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+PHOTO_EXT = {".heic", ".heif", ".jpg", ".jpeg"}
+SEF_NAME = b"MotionPhoto_Data"
+NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}   # no console flash on Windows
+
+
+# ----------------------------------------------------------------------------- inputs
+def find_ffmpeg():
+    here = Path(__file__).resolve().parent
+    for cand in (shutil.which("ffmpeg"), here / "ffmpeg.exe", here / "ffmpeg"):
+        if cand and Path(cand).exists():
+            return str(cand)
+    return None
+
+
+def to_jpeg_bytes(path: Path) -> bytes:
+    if path.suffix.lower() in (".jpg", ".jpeg"):
+        return path.read_bytes()
+    try:
+        from PIL import Image
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        raise RuntimeError("HEIC support needs: pip install pillow pillow-heif")
+    img = Image.open(path)
+    exif = img.info.get("exif")
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=95, exif=exif or b"")
+    return buf.getvalue()
+
+
+def mov_to_mp4(mov: Path, h264: bool) -> bytes:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found. Install it and add it to PATH.")
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "clip.mp4"
+        vcodec = ["-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p"] if h264 else ["-c:v", "copy"]
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", str(mov),
+               "-map", "0:v:0", "-map", "0:a:0?", *vcodec, "-c:a", "aac",
+               "-movflags", "+faststart", str(out)]
+        r = subprocess.run(cmd, capture_output=True, text=True, **NO_WINDOW)
+        if r.returncode != 0:
+            raise RuntimeError("ffmpeg failed: " + (r.stderr.strip().splitlines() or ["unknown error"])[-1])
+        return out.read_bytes()
+
+
+# ----------------------------------------------------------------------------- format
+def samsung_trailer(mp4: bytes) -> bytes:
+    """Samsung Extended Format (SEF) trailer so Samsung Gallery recognises the video.
+    Layout: [record: 00 00 30 0A | namelen | 'MotionPhoto_Data' | mp4]
+            [SEFH | ver | count] [entry: 00 00 | type | back-offset | size] [dirlen] ['SEFT']"""
+    rec = struct.pack("<HHI", 0, 0x0A30, len(SEF_NAME)) + SEF_NAME + mp4
+    entry = struct.pack("<HHII", 0, 0x0A30, len(rec), len(rec))   # back-offset from SEFH to record start
+    directory = b"SEFH" + struct.pack("<II", 107, 1) + entry
+    return rec + directory + struct.pack("<I", len(directory)) + b"SEFT"
+
+
+def build_xmp(video_len: int, pts_us: int = 0, padding: int = 0) -> bytes:
+    xmp = f"""<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 5.1.0-jc003">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
+    xmlns:Container="http://ns.google.com/photos/1.0/container/"
+    xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+    GCamera:MotionPhoto="1"
+    GCamera:MotionPhotoVersion="1"
+    GCamera:MotionPhotoPresentationTimestampUs="{pts_us}"
+    GCamera:MicroVideo="1"
+    GCamera:MicroVideoVersion="1"
+    GCamera:MicroVideoOffset="{video_len + padding}"
+    GCamera:MicroVideoPresentationTimestampUs="{pts_us}">
+   <Container:Directory>
+    <rdf:Seq>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/>
+     </rdf:li>
+     <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="{video_len}" Item:Padding="{padding}"/>
+     </rdf:li>
+    </rdf:Seq>
+   </Container:Directory>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"""
+    return xmp.encode("utf-8")
+
+
+def insert_xmp(jpeg: bytes, xmp: bytes) -> bytes:
+    """Insert XMP APP1 after SOI and any leading APP0/Exif segments."""
+    if jpeg[:2] != b"\xff\xd8":
+        raise ValueError("Not a JPEG")
+    ns = b"http://ns.adobe.com/xap/1.0/\x00"
+    payload = ns + xmp
+    seg = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    pos = 2
+    while pos + 4 <= len(jpeg) and jpeg[pos] == 0xFF and jpeg[pos + 1] in (0xE0, 0xE1):
+        length = struct.unpack(">H", jpeg[pos + 2:pos + 4])[0]
+        if jpeg[pos + 1] == 0xE1 and jpeg[pos + 4:pos + 4 + len(ns)] == ns:   # drop old XMP
+            jpeg = jpeg[:pos] + jpeg[pos + 2 + length:]
+            continue
+        pos += 2 + length
+    return jpeg[:pos] + seg + jpeg[pos:]
+
+
+def verify(data: bytes, samsung: bool) -> None:
+    """Re-read the finished file's bytes the way a gallery app would. Raises on any problem."""
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("output is not a JPEG")
+    m = re.search(rb'MicroVideoOffset="(\d+)"', data[:300000])
+    if not m:
+        raise ValueError("motion tag missing")
+    off = int(m.group(1))
+    start = len(data) - off
+    if off <= 0 or start < 2 or data[start + 4:start + 8] != b"ftyp":
+        raise ValueError("Google video offset does not point at an MP4")
+    if samsung:
+        if data[-4:] != b"SEFT":
+            raise ValueError("Samsung trailer missing")
+        dl = struct.unpack("<I", data[-8:-4])[0]
+        d = data[-8 - dl:-8]
+        if d[:4] != b"SEFH":
+            raise ValueError("Samsung directory broken")
+        _, t, back, size = struct.unpack("<HHII", d[12:24])
+        rec = data[-8 - dl - back:-8 - dl]
+        if t != 0x0A30 or len(rec) != size or rec[:4] != b"\x00\x00\x30\x0a" \
+                or rec[8:24] != SEF_NAME or rec[28:32] != b"ftyp":
+            raise ValueError("Samsung record broken")
+
+
+def capture_time(photo: Path, jpeg: bytes) -> float:
+    """EXIF DateTimeOriginal if present, else the source file's mtime."""
+    try:
+        from PIL import Image
+        ex = Image.open(io.BytesIO(jpeg)).getexif().get_ifd(0x8769)
+        s = ex.get(0x9003)
+        if s:
+            return datetime.datetime.strptime(s, "%Y:%m:%d %H:%M:%S").timestamp()
+    except Exception:
+        pass
+    return photo.stat().st_mtime
+
+
+# ----------------------------------------------------------------------------- convert
+def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True) -> Path:
+    mp4 = mov_to_mp4(mov, h264)
+    base = to_jpeg_bytes(photo)
+    tail = samsung_trailer(mp4) if samsung else mp4
+    # Google's offset counts from end-of-file back to the start of the MP4; only bytes
+    # AFTER the MP4 (the Samsung directory) are 'padding'.
+    after = (len(tail) - len(mp4) - (4 + 4 + len(SEF_NAME))) if samsung else 0
+    data = insert_xmp(base, build_xmp(len(mp4), padding=after)) + tail
+    verify(data, samsung)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".part")
+    tmp.write_bytes(data)
+    t = capture_time(photo, base)
+    os.utime(tmp, (t, t))         # keeps gallery sort order / date
+    tmp.replace(out)              # only finished, verified files get the real name
+    return out
+
+
+def _job(args):
+    photo, mov, out, h264, samsung = args
+    try:
+        convert(photo, mov, out, h264, samsung)
+        return "OK", photo, ""
+    except Exception as e:
+        return "FAIL", photo, str(e)
+
+
+# ----------------------------------------------------------------------------- discovery
+def scan(folder: Path, exclude: Path):
+    """Return (pairs, unpaired_photos, unpaired_movs). Skips macOS '._' files and the output folder."""
+    photos, movs = {}, {}
+    # If output is the same folder as input, do NOT exclude the entire tree.
+    # Only skip files that are inside a separate output subfolder of the input.
+    exclude = exclude.resolve()
+    folder = folder.resolve()
+    exclude_is_inside_input = exclude != folder and folder in exclude.parents
+    for p in folder.rglob("*"):
+        if not p.is_file() or p.name.startswith("._"):
+            continue
+        if exclude_is_inside_input and (p.resolve() == exclude or exclude in p.resolve().parents):
+            continue
+        key = (p.parent, p.stem.lower())
+        ext = p.suffix.lower()
+        if ext in PHOTO_EXT:
+            photos.setdefault(key, p)
+        elif ext == ".mov":
+            movs[key] = p
+    order = sorted(photos, key=lambda k: (str(k[0]), k[1]))
+    pairs = [(photos[k], movs[k]) for k in order if k in movs]
+    return pairs, [photos[k] for k in order if k not in movs], sorted(m for k, m in movs.items() if k not in photos)
+
+
+def out_names(pairs, root: Path, out_dir: Path, prefix: str, flat: bool):
+    if not flat:
+        for p, m in pairs:
+            yield p, m, out_dir / p.relative_to(root).parent / f"{prefix}{p.stem}.jpg"
+        return
+    count = {}
+    for p, _ in pairs:
+        count[p.stem.lower()] = count.get(p.stem.lower(), 0) + 1
+    for p, m in pairs:
+        stem = p.stem if count[p.stem.lower()] == 1 else f"{p.parent.name}_{p.stem}"
+        yield p, m, out_dir / f"{prefix}{stem}.jpg"
+
+
+def looks_complete(path: Path) -> bool:
+    try:
+        if path.stat().st_size <= 1024:
+            return False
+        with open(path, "rb") as f:
+            return f.read(2) == b"\xff\xd8"    # real names only appear after a verified write
+    except OSError:
+        return False
+
+
+# ----------------------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("inputs", nargs="+", help="a folder, or PHOTO MOV")
+    ap.add_argument("-o", "--out", default="motion_photos")
+    ap.add_argument("-j", "--workers", type=int, default=min(8, os.cpu_count() or 2))
+    ap.add_argument("--flat", action="store_true")
+    ap.add_argument("--prefix", default="")
+    ap.add_argument("--h264", action="store_true")
+    ap.add_argument("--no-samsung", action="store_true")
+    ap.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)   # machine-readable progress
+    a = ap.parse_args()
+
+    if a.workers < 1:
+        sys.exit("Workers must be 1 or greater.")
+    if not find_ffmpeg():
+        sys.exit("ffmpeg not found. Install it and add it to PATH.")
+    out_dir = Path(a.out).resolve()
+
+    unpaired_photos, unpaired_movs = [], []
+    if len(a.inputs) == 1 and Path(a.inputs[0]).is_dir():
+        root = Path(a.inputs[0]).resolve()
+        pairs, unpaired_photos, unpaired_movs = scan(root, out_dir)
+    elif len(a.inputs) == 2:
+        photo, mov = Path(a.inputs[0]).resolve(), Path(a.inputs[1]).resolve()
+        root, pairs = photo.parent, [(photo, mov)]
+    else:
+        sys.exit("Give a folder, or a photo and its .MOV")
+
+    if not pairs:
+        sys.exit("No photo+MOV pairs found (names must match, e.g. IMG_1234.HEIC + IMG_1234.MOV)")
+
+    if out_dir.exists():
+        for stale in out_dir.rglob("*.part"):      # leftovers from an interrupted run
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+    jobs = [(p, m, o, a.h264, not a.no_samsung) for p, m, o in out_names(pairs, root, out_dir, a.prefix, a.flat)]
+    todo = [j for j in jobs if not looks_complete(j[2])]
+    print(f"{len(jobs)} pairs found, {len(jobs) - len(todo)} already done, {len(todo)} to convert "
+          f"using {a.workers} workers", flush=True)
+
+    ok = fail = 0
+    failed = []
+    if todo:
+        with ProcessPoolExecutor(max_workers=a.workers) as ex:
+            for i, (status, photo, err) in enumerate(ex.map(_job, todo, chunksize=2), 1):
+                if status == "OK":
+                    ok += 1
+                else:
+                    fail += 1
+                    failed.append(f"{photo} - {err}")
+                    print(f"FAIL {photo} - {err}", flush=True)
+                if a.gui:
+                    print(f"PROGRESS {i} {len(todo)}", flush=True)
+                elif i % 25 == 0 or i == len(todo):
+                    print(f"  {i}/{len(todo)} done", flush=True)
+
+    if unpaired_photos or unpaired_movs or failed:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with open(out_dir / "unpaired.txt", "w", encoding="utf-8") as f:
+            f.write(f"Photos with no matching .MOV ({len(unpaired_photos)}) - normal photos, not Live Photos:\n")
+            f.writelines(f"  {p}\n" for p in unpaired_photos)
+            f.write(f"\n.MOV files with no matching photo ({len(unpaired_movs)}) - usually normal videos:\n")
+            f.writelines(f"  {m}\n" for m in unpaired_movs)
+            if failed:
+                f.write(f"\nFailed conversions ({len(failed)}):\n")
+                f.writelines(f"  {x}\n" for x in failed)
+        print(f"Not converted (no partner file): {len(unpaired_photos)} photos, {len(unpaired_movs)} videos "
+              f"- see {out_dir / 'unpaired.txt'}", flush=True)
+
+    print(f"Finished: {ok} converted, {fail} failed. Re-run the same command to retry failures.", flush=True)
+    if fail:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
