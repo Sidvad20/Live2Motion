@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Batch orchestration, safe original archiving, and conversion reports."""
+import argparse
+import csv
+import datetime
+import filecmp
+import json
+import os
+import shutil
+import struct
+import sys
+import uuid
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import live2motion as converter
+
+
+def verify_file(path, samsung):
+    """Verify Motion Photo XMP, embedded MP4 offset, and optional Samsung trailer."""
+    data = path.read_bytes()
+    if len(data) <= 1024:
+        raise ValueError("output is unexpectedly small")
+    converter.verify(data, samsung)
+
+
+def looks_complete(path, samsung):
+    try:
+        verify_file(path, samsung)
+        return True
+    except (OSError, ValueError, struct.error):
+        return False
+
+
+def archive_original_pair(photo, mov, archive_root, source_root):
+    """Stage both originals, publish both copies, then remove the source pair."""
+    parent = archive_root / photo.relative_to(source_root).parent
+    parent.mkdir(parents=True, exist_ok=True)
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f"_{index}"
+        photo_dest = parent / f"{photo.stem}{suffix}{photo.suffix}"
+        mov_dest = parent / f"{mov.stem}{suffix}{mov.suffix}"
+        if photo_dest.exists() and mov_dest.exists():
+            try:
+                same = filecmp.cmp(photo, photo_dest, shallow=False) and filecmp.cmp(mov, mov_dest, shallow=False)
+            except OSError:
+                same = False
+            if same:
+                photo.unlink()
+                mov.unlink()
+                return photo_dest, mov_dest, ""
+        if not photo_dest.exists() and not mov_dest.exists():
+            break
+        index += 1
+
+    stage = parent / f".l2m-pending-{uuid.uuid4().hex}"
+    stage.mkdir()
+    staged_photo, staged_mov = stage / photo.name, stage / mov.name
+    try:
+        shutil.copy2(photo, staged_photo)
+        shutil.copy2(mov, staged_mov)
+        if staged_photo.stat().st_size != photo.stat().st_size or staged_mov.stat().st_size != mov.stat().st_size:
+            raise OSError("archive copy size verification failed")
+        staged_photo.replace(photo_dest)
+        try:
+            staged_mov.replace(mov_dest)
+        except Exception:
+            photo_dest.unlink(missing_ok=True)
+            raise
+        try:
+            photo.unlink()
+            mov.unlink()
+            note = ""
+        except OSError as exc:
+            note = f"Archive is complete, but source cleanup was incomplete: {exc}"
+        return photo_dest, mov_dest, note
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def load_records(out_root):
+    try:
+        data = json.loads((out_root / "conversion_manifest.json").read_text(encoding="utf-8"))
+        records = data.get("records", [])
+        return records if isinstance(records, list) else []
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def merge_records(previous, current):
+    merged, order = {}, []
+    for item in [*previous, *current]:
+        kind = item.get("type", "other")
+        if kind == "pair":
+            key = (kind, item.get("photo", ""), item.get("video", ""))
+        elif kind == "unmatched_photo":
+            key = (kind, item.get("photo", ""))
+        elif kind == "unmatched_video":
+            key = (kind, item.get("video", ""))
+        else:
+            key = (kind, item.get("photo", ""), item.get("video", ""), item.get("output", ""))
+        if key not in merged:
+            order.append(key)
+        merged[key] = item
+    return [merged[key] for key in order]
+
+
+def make_record(kind, photo=None, mov=None, output=None, status="", message="", **extra):
+    def size(path):
+        try:
+            return path.stat().st_size if path else ""
+        except OSError:
+            return ""
+    return {
+        "type": kind, "photo": str(photo) if photo else "", "video": str(mov) if mov else "",
+        "output": str(output) if output else "", "status": status, "message": message,
+        "photo_bytes": size(photo), "video_bytes": size(mov), "output_bytes": size(output), **extra,
+    }
+
+
+def write_reports(out_root, source_root, records):
+    out_root.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "schema_version": 1, "app_version": "1.2.0",
+        "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "source_root": str(source_root), "output_root": str(out_root), "records": records,
+    }
+    temp_json = out_root / "conversion_manifest.json.part"
+    temp_json.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    temp_json.replace(out_root / "conversion_manifest.json")
+    fields = ["type", "photo", "video", "output", "status", "message", "archived_photo",
+              "archived_video", "photo_bytes", "video_bytes", "output_bytes"]
+    temp_csv = out_root / "conversion_report.csv.part"
+    with temp_csv.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(records)
+    temp_csv.replace(out_root / "conversion_report.csv")
+
+
+def write_unpaired(out_root, photos, movs, failures):
+    path = out_root / "unpaired.txt"
+    if not (photos or movs or failures):
+        path.unlink(missing_ok=True)
+        return
+    with path.open("w", encoding="utf-8") as stream:
+        stream.write(f"Photos with no matching .MOV ({len(photos)}):\n")
+        stream.writelines(f"  {item}\n" for item in photos)
+        stream.write(f"\n.MOV files with no matching photo ({len(movs)}):\n")
+        stream.writelines(f"  {item}\n" for item in movs)
+        if failures:
+            stream.write(f"\nFailed conversions or archive operations ({len(failures)}):\n")
+            stream.writelines(f"  {item}\n" for item in failures)
+
+
+def non_conflicting_output(path, reserved, samsung):
+    if str(path).casefold() not in reserved and (not path.exists() or looks_complete(path, samsung)):
+        return path
+    index = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
+        if not candidate.exists() and str(candidate).casefold() not in reserved:
+            return candidate
+        index += 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Convert and organise iPhone Live Photos.")
+    parser.add_argument("inputs", nargs="+", help="a source folder, or PHOTO MOV")
+    parser.add_argument("-o", "--out", default="motion_photos", help="output root folder")
+    parser.add_argument("-j", "--workers", type=int, default=min(8, os.cpu_count() or 2))
+    parser.add_argument("--flat", action="store_true")
+    parser.add_argument("--prefix", default="")
+    parser.add_argument("--h264", action="store_true")
+    parser.add_argument("--no-samsung", action="store_true")
+    parser.add_argument("--keep-originals", action="store_true", help="do not archive original files")
+    parser.add_argument("--dry-run", action="store_true", help="scan without converting or moving source files")
+    parser.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("Workers must be 1 or greater.")
+
+    out_root = Path(args.out).resolve()
+    unmatched_photos, unmatched_movs = [], []
+    if len(args.inputs) == 1 and Path(args.inputs[0]).is_dir():
+        root = Path(args.inputs[0]).resolve()
+        if out_root == root:
+            parser.error("Output root cannot be the same as the source folder. Choose a separate output folder.")
+        pairs, unmatched_photos, unmatched_movs = converter.scan(root, out_root)
+    elif len(args.inputs) == 2:
+        photo, mov = Path(args.inputs[0]).resolve(), Path(args.inputs[1]).resolve()
+        root, pairs = photo.parent, [(photo, mov)]
+    else:
+        parser.error("Give a folder, or a photo and its .MOV")
+
+    motion_dir, archive_dir = out_root / "Motion_Photos", out_root / "Original_Pairs"
+    samsung = not args.no_samsung
+    jobs = [(p, m, target, args.h264, samsung)
+            for p, m, target in converter.out_names(pairs, root, motion_dir, args.prefix, args.flat)]
+    reserved, prepared = set(), []
+    for photo, mov, target, h264, use_samsung in jobs:
+        target = non_conflicting_output(target, reserved, use_samsung)
+        reserved.add(str(target).casefold())
+        prepared.append((photo, mov, target, h264, use_samsung))
+    jobs = prepared
+
+    out_root.mkdir(parents=True, exist_ok=True)
+    previous, records = load_records(out_root), []
+
+    def persist():
+        write_reports(out_root, root, merge_records(previous, records))
+
+    records.extend(make_record("unmatched_photo", photo=p, status="unmatched", message="No matching MOV; left in source.")
+                   for p in unmatched_photos)
+    records.extend(make_record("unmatched_video", mov=m, status="unmatched", message="No matching photo; left in source.")
+                   for m in unmatched_movs)
+    persist()
+
+    if not pairs:
+        write_unpaired(out_root, unmatched_photos, unmatched_movs, [])
+        print(f"No matching photo + MOV pairs found. Unmatched files: {len(unmatched_photos) + len(unmatched_movs)}. Reports: {out_root}", flush=True)
+        return
+
+    if args.dry_run:
+        ready = already = 0
+        for index, (photo, mov, output, _h264, use_samsung) in enumerate(jobs, 1):
+            complete = looks_complete(output, use_samsung)
+            already += int(complete)
+            ready += int(not complete)
+            note = "Verified output exists." if complete else "Ready to convert."
+            if complete and not args.keep_originals:
+                note += " Original pair would be archived."
+            records.append(make_record("pair", photo, mov, output,
+                                       "already_converted" if complete else "planned", note))
+            if args.gui:
+                print(f"PROGRESS {index} {len(jobs)}", flush=True)
+        persist()
+        print(f"Dry run: {len(jobs)} pairs scanned, {ready} ready to convert, {already} already complete, "
+              f"{len(unmatched_photos) + len(unmatched_movs)} unmatched. No source files were changed.", flush=True)
+        return
+
+    if not converter.find_ffmpeg():
+        sys.exit("ffmpeg not found. Install it and add it to PATH.")
+    if motion_dir.exists():
+        for part in motion_dir.rglob("*.part"):
+            try:
+                part.unlink()
+            except OSError:
+                pass
+
+    processed = converted = already = failed = archived = archive_warnings = 0
+    failures = []
+
+    def handle_success(photo, mov, output, existed=False):
+        nonlocal archived, archive_warnings
+        photo_size = photo.stat().st_size if photo.exists() else ""
+        video_size = mov.stat().st_size if mov.exists() else ""
+        status = "already_converted" if existed else "converted"
+        message = "Verified output already existed; conversion skipped." if existed else "Motion Photo created and verified."
+        extra = {}
+        if not args.keep_originals:
+            try:
+                saved_photo, saved_mov, note = archive_original_pair(photo, mov, archive_dir, root)
+                extra = {"archived_photo": str(saved_photo), "archived_video": str(saved_mov)}
+                if note:
+                    status, message = "archive_warning", note
+                    archive_warnings += 1
+                    failures.append(f"{photo} - {note}")
+                else:
+                    archived += 1
+            except Exception as exc:
+                status = "archive_failed"
+                message = f"Motion Photo is safe, but originals were left in source: {exc}"
+                archive_warnings += 1
+                failures.append(f"{photo} - {message}")
+        records.append(make_record("pair", photo, mov, output, status, message,
+                                   photo_bytes=photo_size, video_bytes=video_size, **extra))
+        persist()
+
+    todo = []
+    for photo, mov, output, h264, use_samsung in jobs:
+        if looks_complete(output, use_samsung):
+            already += 1
+            handle_success(photo, mov, output, existed=True)
+            processed += 1
+            if args.gui:
+                print(f"PROGRESS {processed} {len(jobs)}", flush=True)
+        else:
+            todo.append((photo, mov, output, h264, use_samsung))
+
+    if todo:
+        with ProcessPoolExecutor(max_workers=args.workers) as executor:
+            for job, (status, photo, error) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
+                mov, output, use_samsung = job[1], job[2], job[4]
+                if status == "OK":
+                    try:
+                        verify_file(output, use_samsung)
+                    except Exception as exc:
+                        status, error = "FAIL", f"on-disk verification failed: {exc}"
+                if status == "OK":
+                    converted += 1
+                    handle_success(photo, mov, output)
+                else:
+                    failed += 1
+                    failures.append(f"{photo} - {error}")
+                    records.append(make_record("pair", photo, mov, output, "failed", error))
+                    persist()
+                    print(f"FAIL {photo} - {error}", flush=True)
+                processed += 1
+                if args.gui:
+                    print(f"PROGRESS {processed} {len(jobs)}", flush=True)
+                elif processed % 25 == 0 or processed == len(jobs):
+                    print(f"  {processed}/{len(jobs)} processed", flush=True)
+
+    persist()
+    write_unpaired(out_root, unmatched_photos, unmatched_movs, failures)
+    summary = (f"Finished: {converted} converted, {already} already complete, {failed} failed, "
+               f"{archived} original pairs archived, {archive_warnings} archive warnings, "
+               f"{len(unmatched_photos) + len(unmatched_movs)} unmatched files.")
+    print(summary, flush=True)
+    print(f"Motion Photos: {motion_dir}\nOriginal archive: {archive_dir}\nReports: {out_root}", flush=True)
+    if failed or archive_warnings:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
+    main()
