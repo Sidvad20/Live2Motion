@@ -32,19 +32,17 @@ jobs:
       - name: Check source syntax
         run: python -m py_compile live2motion.py live2motion_gui.py
 
-      - name: Build portable application
+      - name: Build portable GUI application
         run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
 
-      - name: Smoke-test packaged application and FFmpeg
+      - name: Build console diagnostic companion
+        run: python -m PyInstaller --noconfirm Live2MotionConsole.spec
+
+      - name: Smoke-test bundled runtime and FFmpeg
         shell: pwsh
         run: |
-          & ".\dist\Live2Motion\Live2Motion.exe" --l2m-self-test
-          if ($LASTEXITCODE -ne 0) {
-            $diagnostic = Join-Path $env:TEMP "Live2Motion-self-test.log"
-            if (Test-Path $diagnostic) { Get-Content $diagnostic }
-            throw "Packaged application self-test failed."
-          }
-          Get-Content (Join-Path $env:TEMP "Live2Motion-self-test.log")
+          & ".\dist\Live2MotionConsole\Live2MotionConsole.exe" --l2m-self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaged runtime or FFmpeg self-test failed." }
 
       - name: Record FFmpeg build information
         shell: pwsh
