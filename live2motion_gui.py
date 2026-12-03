@@ -361,7 +361,7 @@ if __name__ == "__main__":
             sys.stdout = worker_log
             sys.stderr = worker_log
         sys.argv = [sys.argv[0], *sys.argv[2:]]
-        from live2motion import main as converter_main
+        from live2motion_workflow import main as converter_main
         converter_main()
     elif len(sys.argv) > 1 and sys.argv[1] == "--l2m-self-test":
         import traceback
