@@ -16,10 +16,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -39,7 +39,12 @@ jobs:
         shell: pwsh
         run: |
           & ".\dist\Live2Motion\Live2Motion.exe" --l2m-self-test
-          if ($LASTEXITCODE -ne 0) { throw "Packaged application self-test failed." }
+          if ($LASTEXITCODE -ne 0) {
+            $diagnostic = Join-Path $env:TEMP "Live2Motion-self-test.log"
+            if (Test-Path $diagnostic) { Get-Content $diagnostic }
+            throw "Packaged application self-test failed."
+          }
+          Get-Content (Join-Path $env:TEMP "Live2Motion-self-test.log")
 
       - name: Record FFmpeg build information
         shell: pwsh

@@ -246,8 +246,8 @@ class App(tk.Tk):
 
             try:
                 if getattr(sys, "frozen", False):
-                    # Windowed PyInstaller builds have no console streams. The worker
-                    # writes to a log file that this thread tails to keep progress live.
+                    # Windowed frozen builds have no console streams. Tail a temporary
+                    # log file so progress still appears live in the GUI.
                     log_path = Path(tempfile.gettempdir()) / f"live2motion-{os.getpid()}-{threading.get_ident()}.log"
                     log_path.touch(exist_ok=True)
                     worker_env = dict(env, LIVE2MOTION_WORKER_LOG=str(log_path))
@@ -347,12 +347,20 @@ if __name__ == "__main__":
         from live2motion import main as converter_main
         converter_main()
     elif len(sys.argv) > 1 and sys.argv[1] == "--l2m-self-test":
-        import imageio_ffmpeg
-        import pillow_heif  # noqa: F401
-        from PIL import Image  # noqa: F401
-        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-        subprocess.run([ffmpeg, "-version"], check=True, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
-        sys.exit(0)
+        import traceback
+        test_log = Path(tempfile.gettempdir()) / "Live2Motion-self-test.log"
+        try:
+            import imageio_ffmpeg
+            import pillow_heif  # noqa: F401
+            from PIL import Image  # noqa: F401
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            result = subprocess.run([ffmpeg, "-version"], check=True, capture_output=True,
+                                    text=True, errors="replace", creationflags=NO_WINDOW)
+            test_log.write_text("SELF-TEST OK\nFFmpeg: " + ffmpeg + "\n" + result.stdout[:1200],
+                                encoding="utf-8")
+            sys.exit(0)
+        except Exception:
+            test_log.write_text(traceback.format_exc(), encoding="utf-8")
+            sys.exit(1)
     else:
         App().mainloop()
