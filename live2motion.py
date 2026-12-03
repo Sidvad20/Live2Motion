@@ -1,31 +1,11 @@
 #!/usr/bin/env python3
 """
-live2motion.py - Convert iPhone Live Photos (photo + .MOV) to Android Motion Photos.
+Live2Motion core: package iPhone Live Photos as Android Motion Photo JPEGs.
 
-Usage:
-  python live2motion.py FOLDER -o OUT_DIR        # batch: pairs IMG_1234.HEIC/JPG + IMG_1234.MOV
-  python live2motion.py IMG_1.HEIC IMG_1.MOV -o OUT_DIR   # single pair
-
-Options:
-  -o OUT_DIR     output folder (default: ./motion_photos)
-  -j N           parallel workers (default: up to 8)
-  --flat         put every output in one folder (default keeps the input sub-folder layout)
-  --prefix TEXT  add TEXT before every output name (e.g. MVIMG_)
-  --no-samsung   skip the Samsung Gallery trailer (Google Photos only)
-  --h264         re-encode video to H.264 (use if a clip won't play on your phone)
-
-Behaviour:
-  - Output keeps the original name: IMG_1234.HEIC -> IMG_1234.jpg
-  - Every output file is re-opened and verified before it is kept.
-  - Re-running skips finished files, so an interrupted run can resume.
-  - Photos with no matching .MOV (and the reverse) are listed in OUT_DIR/unpaired.txt
-  - Originals are never modified.
-
-Requirements:
-  - ffmpeg on PATH (or ffmpeg / ffmpeg.exe placed next to this script)
-  - pip install pillow pillow-heif     (pillow-heif only needed for HEIC photos)
-
-Always test a few results on your own phone before converting a large library.
+The command-line entry point delegates batch organisation to
+live2motion_workflow.py. Converted files go into Motion_Photos; originals are
+archived into Original_Pairs only after the completed Motion Photo is verified.
+Failed and unmatched source files remain in place.
 """
 import argparse, datetime, io, os, re, shutil, struct, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
@@ -335,6 +315,16 @@ def main():
     print(f"Finished: {ok} converted, {fail} failed. Re-run the same command to retry failures.", flush=True)
     if fail:
         sys.exit(1)
+
+
+# Keep the media conversion primitives in this module; use the separate
+# workflow module for batch planning, verification, reports, and safe archiving.
+_legacy_main = main
+
+
+def main():
+    from live2motion_workflow import main as workflow_main
+    return workflow_main()
 
 
 if __name__ == "__main__":
