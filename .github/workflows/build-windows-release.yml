@@ -32,6 +32,9 @@ jobs:
       - name: Check source syntax
         run: python -m py_compile live2motion.py live2motion_gui.py
 
+      - name: Run workflow regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build portable GUI application
         run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
 
@@ -76,7 +79,7 @@ jobs:
         run: |
           Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
           New-Item -ItemType Directory -Force ".\release" | Out-Null
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v1.1.0" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v1.2.0" }
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
 
       - name: Upload workflow artifact
@@ -88,10 +91,10 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Build Live2Motion v1.1.0 portable release')
+        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Build Live2Motion v1.2.0 portable release')
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.2.0' }}
           target_commitish: ${{ github.sha }}
           name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
           generate_release_notes: true
