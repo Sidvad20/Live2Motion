@@ -2,6 +2,8 @@ name: Build portable Windows release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*.*.*"
   workflow_dispatch:
@@ -33,18 +35,26 @@ jobs:
       - name: Build portable application
         run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
 
-      - name: Smoke-test packaged application
+      - name: Smoke-test packaged application and FFmpeg
         shell: pwsh
         run: |
           & ".\dist\Live2Motion\Live2Motion.exe" --l2m-self-test
           if ($LASTEXITCODE -ne 0) { throw "Packaged application self-test failed." }
+
+      - name: Record FFmpeg build information
+        shell: pwsh
+        run: |
+          $ffmpeg = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          & $ffmpeg -version 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Encoding utf8
+          & $ffmpeg -L 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt" -Encoding utf8
+          & $ffmpeg -buildconf 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Append -Encoding utf8
 
       - name: Add documentation and license notices
         shell: pwsh
         run: |
           Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
           New-Item -ItemType Directory -Force ".\release" | Out-Null
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "manual-build" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v1.1.0" }
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
 
       - name: Upload workflow artifact
@@ -56,10 +66,12 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Build Live2Motion v1.1.0 portable release')
         uses: softprops/action-gh-release@v3
         with:
-          name: Live2Motion ${{ github.ref_name }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
+          target_commitish: ${{ github.sha }}
+          name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || 'v1.1.0' }}
           generate_release_notes: true
           files: release/*.zip
         env:

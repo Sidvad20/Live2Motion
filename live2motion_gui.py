@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 import threading
+import tempfile
+import time
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -228,19 +230,51 @@ class App(tk.Tk):
         def worker():
             summary = ""
             code = -1
-            try:
-                self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                             encoding="utf-8", errors="replace", bufsize=1, env=env,
-                                             creationflags=NO_WINDOW)
-                for line in self.proc.stdout:
-                    if line.startswith("PROGRESS "):
+
+            def handle_line(line):
+                nonlocal summary
+                if line.startswith("PROGRESS "):
+                    try:
                         _, i, n = line.split()
                         self.after(0, self.set_progress, int(i), int(n))
-                        continue
-                    if line.startswith("Finished:"):
-                        summary = line.strip()
-                    self.after(0, self.write_log, line)
-                code = self.proc.wait()
+                    except ValueError:
+                        self.after(0, self.write_log, line)
+                    return
+                if line.startswith("Finished:"):
+                    summary = line.strip()
+                self.after(0, self.write_log, line)
+
+            try:
+                if getattr(sys, "frozen", False):
+                    # Windowed PyInstaller builds have no console streams. The worker
+                    # writes to a log file that this thread tails to keep progress live.
+                    log_path = Path(tempfile.gettempdir()) / f"live2motion-{os.getpid()}-{threading.get_ident()}.log"
+                    log_path.touch(exist_ok=True)
+                    worker_env = dict(env, LIVE2MOTION_WORKER_LOG=str(log_path))
+                    self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.DEVNULL, env=worker_env,
+                                                 creationflags=NO_WINDOW)
+                    with open(log_path, "r", encoding="utf-8", errors="replace") as log:
+                        while self.proc.poll() is None:
+                            line = log.readline()
+                            if line:
+                                handle_line(line)
+                            else:
+                                time.sleep(0.08)
+                        for line in log:
+                            handle_line(line)
+                    code = self.proc.wait()
+                    try:
+                        log_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                else:
+                    self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                                 encoding="utf-8", errors="replace", bufsize=1, env=env,
+                                                 creationflags=NO_WINDOW)
+                    for line in self.proc.stdout:
+                        handle_line(line)
+                    code = self.proc.wait()
             except Exception as e:
                 self.after(0, messagebox.showerror, "Launch failed", str(e))
             finally:
@@ -304,6 +338,11 @@ if __name__ == "__main__":
     multiprocessing.freeze_support()
 
     if len(sys.argv) > 1 and sys.argv[1] == "--l2m-worker":
+        log_path = os.environ.get("LIVE2MOTION_WORKER_LOG")
+        if log_path:
+            worker_log = open(log_path, "a", encoding="utf-8", buffering=1)
+            sys.stdout = worker_log
+            sys.stderr = worker_log
         sys.argv = [sys.argv[0], *sys.argv[2:]]
         from live2motion import main as converter_main
         converter_main()
@@ -314,6 +353,6 @@ if __name__ == "__main__":
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         subprocess.run([ffmpeg, "-version"], check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
-        print("SELF-TEST OK: GUI dependencies and bundled FFmpeg are available.")
+        sys.exit(0)
     else:
         App().mainloop()
