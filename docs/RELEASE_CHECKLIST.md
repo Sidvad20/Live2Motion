@@ -1,8 +1,28 @@
 # Release checklist
 
-- [ ] Test conversion with a small real iPhone Live Photo batch
-- [ ] Verify output in Google Photos and Samsung Gallery on target Android device(s)
-- [ ] Confirm GUI output destination is separate from source
-- [ ] Capture clear screenshots of the current GUI
-- [ ] Create GitHub release notes and attach a packaged Windows build if available
+## Automated checks
+- [ ] Source syntax check passes
+- [ ] Workflow regression tests pass
+- [ ] Packaged runtime / FFmpeg smoke test passes
+- [ ] Actual Windows GUI startup smoke test passes
+- [ ] Portable ZIP artifact is created
+
+## File workflow checks
+- [ ] Successful conversion produces a verified Motion Photo in `Motion_Photos`
+- [ ] Original HEIC/JPG + MOV pair is placed in `Original_Pairs`
+- [ ] Failed conversions leave the source pair untouched
+- [ ] Unmatched photos and videos remain in the source
+- [ ] Existing output/archive names are not overwritten
+- [ ] Dry run creates reports without changing source files
+- [ ] Manifest history is preserved across repeated runs
+
+## Manual device validation
+- [ ] Test a small real iPhone Live Photo batch
+- [ ] Verify motion playback in Samsung Gallery on the target Android device
+- [ ] Verify at least one result in Google Photos if available
+- [ ] Review the archive and reports before deleting any separate backup
+
+## Publishing
 - [ ] Update version number and changelog
+- [ ] Publish GitHub release with portable Windows ZIP
+- [ ] Confirm release asset can be downloaded and extracted
