@@ -2,19 +2,43 @@
 
 **Your memories, in motion.** Convert iPhone Live Photos into Android Motion Photos with a Windows desktop GUI or command line.
 
-Live2Motion takes a matching still image and video (for example, `.HEIC` + `.MOV`) and creates a single Motion Photo JPEG intended for compatible Android gallery apps.
+Live2Motion pairs a still image (such as `.HEIC`, `.HEIF`, `.JPG`, or `.JPEG`) with its matching `.MOV` video and creates a single Motion Photo JPEG for compatible Android gallery apps.
 
 ## Features
 
 - Windows desktop GUI with a Pantone-inspired, liquid-glass-inspired visual style
-- Converts HEIC Live Photo stills to JPEG
-- Embeds video in the output JPEG with Motion Photo metadata
-- Optional Samsung Gallery compatibility
+- Converts HEIC/HEIF Live Photo stills to JPEG
+- Embeds the original video in the JPEG with Motion Photo metadata
+- Optional Samsung Gallery compatibility metadata
 - Optional H.264 video re-encoding
-- Parallel batch processing and resumable conversions
-- Reports unmatched files and conversion failures
-- Keeps source files unchanged
-- Creates a separate sibling output folder automatically when choosing an input folder
+- Parallel batch processing
+- Verifies the finished Motion Photo before archiving the source pair
+- Archives successful originals separately; failed and unmatched files stay in the source folder
+- Resumes safely by verifying existing Motion Photo outputs
+- Protects existing files from silent overwrites
+- Writes a conversion manifest and CSV report
+- Dry-run scan mode
+
+## Output folder layout
+
+Choose an output **root** folder. Live2Motion creates this structure inside it:
+
+```text
+<OutputRoot>/
+├── Motion_Photos/          # Generated Motion Photo JPEGs
+│   └── <source subfolders>/
+├── Original_Pairs/         # Successfully converted original pairs
+│   └── <source subfolders>/
+│       ├── IMG_1234.HEIC
+│       └── IMG_1234.MOV
+├── conversion_manifest.json
+├── conversion_report.csv
+└── unpaired.txt            # Created when files are unmatched or a conversion/archive fails
+```
+
+The GUI enables **Archive original HEIC + MOV after verified conversion** by default. Both original files are copied to a temporary staging location and checked before the source copies are removed. If conversion fails, the pair stays untouched in the source folder. If archiving fails, the Motion Photo remains safe and the originals are retained wherever possible with the problem recorded in the report.
+
+Unmatched photos and videos are never moved. They remain in the source folder and are listed in `unpaired.txt` and the manifest/report.
 
 ## Requirements
 
@@ -48,25 +72,29 @@ The portable package includes its Python runtime, HEIC support, and FFmpeg. No s
 python live2motion_gui.py
 ```
 
-Choose the folder containing your iPhone Live Photo pairs. The GUI suggests a separate sibling folder named `<source-folder>_MotionPhotos` for converted files. Review the destination before starting.
+Choose the folder containing your iPhone Live Photo pairs. The GUI suggests a sibling output root named `<source-folder>_MotionPhotos`. The output root contains separate `Motion_Photos` and `Original_Pairs` folders. Review the destination and archive preference before starting.
+
+Use **Dry run** to scan the source and create/update the reports without converting or moving source files. Turn off the archive preference to keep all originals in the source folder.
 
 ## Command-line usage
 
 ```powershell
-python live2motion.py "D:\Photos\iPhoneExport" -o "D:\Photos\MotionPhotos"
+python live2motion.py "D:\Photos\iPhoneExport" -o "D:\Photos\Live2Motion_Output"
 ```
 
 | Option | Description |
 |---|---|
-| `-o DIR` | Output directory |
+| `-o DIR` | Output root directory; contains `Motion_Photos` and `Original_Pairs` |
 | `-j N` | Number of parallel workers |
-| `--flat` | Write files to one output folder instead of mirroring subfolders |
-| `--prefix TEXT` | Add a prefix to output filenames |
+| `--flat` | Write generated Motion Photos in one folder instead of mirroring source subfolders |
+| `--prefix TEXT` | Add a prefix to generated filenames |
 | `--no-samsung` | Skip Samsung compatibility metadata |
 | `--h264` | Re-encode video to H.264 for compatibility |
+| `--keep-originals` | Do not archive original pairs after successful conversion |
+| `--dry-run` | Scan and report without converting or moving source files |
 | `--gui` | Emit GUI-oriented progress messages |
 
-## File pairing
+## File pairing and resume behaviour
 
 The photo and video must share the same base filename and be in the same folder:
 
@@ -77,11 +105,15 @@ IMG_1235.HEIC
 IMG_1235.MOV
 ```
 
-Edited or renamed exports are paired by their actual filename stem. Files without a matching partner are listed in `unpaired.txt` in the output folder.
+Edited or renamed exports are paired by their actual filename stem. Files without a matching partner are left in the source folder. Existing outputs are reused only when their Motion Photo metadata and embedded MP4 offset pass verification. Interrupted runs can be repeated; verified outputs are skipped and any still-present original pair can be archived on the next run.
+
+`conversion_manifest.json` keeps the latest record for each pair/unmatched source item across runs. `conversion_report.csv` provides the same information in spreadsheet-friendly form, including status, paths, and file sizes.
 
 ## Safety and limitations
 
-- Source photos and videos are not modified.
+- Original files are archived, not recompressed or modified.
+- Failed and unmatched source files remain in the source folder.
+- Existing output/archive files are not silently overwritten; conflicting names receive a numeric suffix.
 - Test a small batch before converting a large library.
 - Gallery compatibility can vary by Android device and app version; verify a few results on your phone first.
 - This project is not affiliated with Apple, Google, or Samsung.
@@ -89,7 +121,8 @@ Edited or renamed exports are paired by their actual filename stem. Files withou
 ## Development checks
 
 ```powershell
-python -m py_compile live2motion.py live2motion_gui.py
+python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py
+python -m unittest discover -s tests -v
 ```
 
 ## License
