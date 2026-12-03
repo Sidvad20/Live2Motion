@@ -30,6 +30,8 @@ class App(tk.Tk):
         self.h264 = tk.BooleanVar(value=s.get("h264", False))
         self.samsung = tk.BooleanVar(value=s.get("samsung", True))
         self.keep_structure = tk.BooleanVar(value=s.get("keep_structure", True))
+        self.archive_originals = tk.BooleanVar(value=s.get("archive_originals", True))
+        self.dry_run = tk.BooleanVar(value=s.get("dry_run", False))
         self.workers = tk.StringVar(value=str(s.get("workers", min(8, os.cpu_count() or 4))))
         self.proc = None
         self.cancelled = False
@@ -48,7 +50,9 @@ class App(tk.Tk):
             SETTINGS.write_text(json.dumps({
                 "input": self.input_path.get(), "output": self.output_path.get(),
                 "h264": self.h264.get(), "samsung": self.samsung.get(),
-                "keep_structure": self.keep_structure.get(), "workers": self.workers.get(),
+                "keep_structure": self.keep_structure.get(),
+                "archive_originals": self.archive_originals.get(), "dry_run": self.dry_run.get(),
+                "workers": self.workers.get(),
             }), encoding="utf-8")
         except Exception:
             pass
@@ -69,7 +73,9 @@ class App(tk.Tk):
         tk.Label(header, text="Convert iPhone Live Photos into Android Motion Photos",
                  bg=c["bg"], fg="#B9C9D0", font=("Segoe UI", 12)).pack(anchor="w")
 
-        paths = self._card(outer, "01  ·  FOLDERS", "Choose your source and destination")
+        paths = self._card(outer, "01  ·  FOLDERS", "Choose source and output root")
+        tk.Label(paths, text="The output root will contain Motion_Photos and Original_Pairs.",
+                 bg=c["card"], fg=c["muted"], font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 4))
         for label, var, cmd in (("INPUT", self.input_path, self.pick_input),
                                 ("OUTPUT", self.output_path, self.pick_output)):
             row = tk.Frame(paths, bg=c["card"]); row.pack(fill="x", pady=10)
@@ -84,7 +90,9 @@ class App(tk.Tk):
         options = self._card(outer, "02  ·  PREFERENCES", "Tune the conversion")
         for text, var in (("Samsung Gallery compatibility  ·  Recommended", self.samsung),
                           ("Keep original sub-folder structure", self.keep_structure),
-                          ("Re-encode video to H.264  ·  Use only if clips won't play", self.h264)):
+                          ("Re-encode video to H.264  ·  Use only if clips won't play", self.h264),
+                          ("Archive original HEIC + MOV after verified conversion", self.archive_originals),
+                          ("Dry run  ·  Scan and report without converting or moving files", self.dry_run)):
             tk.Checkbutton(options, text=text, variable=var, bg=c["card"], fg=c["ink"],
                            activebackground=c["card"], activeforeground=c["ink"], selectcolor=c["soft"],
                            font=("Segoe UI", 10), anchor="w", relief="flat",
@@ -105,7 +113,7 @@ class App(tk.Tk):
         self.run_btn.pack(side="left")
         self.cancel_btn = self._button(actions, "Cancel", self.cancel, secondary=True, state="disabled")
         self.cancel_btn.pack(side="left", padx=9)
-        self._button(actions, "Open output ↗", self.open_output, secondary=True).pack(side="right")
+        self._button(actions, "Open output root ↗", self.open_output, secondary=True).pack(side="right")
 
         progress_card = tk.Frame(outer, bg=c["bg"]); progress_card.pack(fill="x", pady=(0, 10))
         self.bar = ttk.Progressbar(progress_card, mode="determinate", maximum=100, style="Glass.Horizontal.TProgressbar")
@@ -122,7 +130,7 @@ class App(tk.Tk):
                            padx=10, pady=9, highlightthickness=1,
                            highlightbackground=c["line"], highlightcolor=c["accent"])
         self.log.pack(fill="both", expand=True)
-        tk.Label(outer, text="Original files are never modified  ·  Test a few results on your phone first",
+        tk.Label(outer, text="Failed and unmatched files stay in the source folder  ·  Test results on your phone first",
                  bg=c["bg"], fg="#AFC0C8", font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
 
         style = ttk.Style(self)
@@ -207,6 +215,10 @@ class App(tk.Tk):
 
         self._save()
         worker_args = [str(folder), "-o", str(out), "-j", str(workers), "--gui"]
+        if not self.archive_originals.get():
+            worker_args.append("--keep-originals")
+        if self.dry_run.get():
+            worker_args.append("--dry-run")
         if getattr(sys, "frozen", False):
             # Re-enter the bundled EXE in worker mode; its entry point dispatches
             # this request to live2motion.main().
@@ -222,7 +234,7 @@ class App(tk.Tk):
 
         self.cancelled = False
         self.bar.configure(value=0)
-        self.status.set("Starting...")
+        self.status.set("Scanning..." if self.dry_run.get() else "Starting...")
         self.set_running(True)
         self.write_log("\n$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
         env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
@@ -240,7 +252,7 @@ class App(tk.Tk):
                     except ValueError:
                         self.after(0, self.write_log, line)
                     return
-                if line.startswith("Finished:"):
+                if line.startswith(("Finished:", "Dry run:")):
                     summary = line.strip()
                 self.after(0, self.write_log, line)
 
@@ -292,7 +304,12 @@ class App(tk.Tk):
         if code == 0:
             self.bar.configure(value=100)
             self.status.set(summary or "Finished.")
-            messagebox.showinfo("Finished", (summary or "Finished.") + "\n\nTest a few files on your phone before deleting originals.")
+            if self.dry_run.get():
+                messagebox.showinfo("Dry run complete", (summary or "Scan complete.") +
+                                    "\n\nNo source files were changed. Review conversion_report.csv in the output folder.")
+            else:
+                messagebox.showinfo("Finished", (summary or "Finished.") +
+                                    "\n\nMotion Photos and Original_Pairs are in separate folders. Failed or unmatched files remain in the source folder.")
         else:
             self.status.set("Finished with problems - see the log.")
             messagebox.showwarning("Finished with problems", (summary or "Some conversions failed.") +
