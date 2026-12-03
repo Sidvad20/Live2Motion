@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+motion_photos/
+*_MotionPhotos/
+*.part
+unpaired.txt
+.env
+.vscode/
+.idea/
