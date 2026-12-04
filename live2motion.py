@@ -165,37 +165,95 @@ def capture_time(photo: Path, jpeg: bytes) -> float:
 
 # ----------------------------------------------------------------------------- convert
 def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True) -> Path:
-    # Until the v1.5 Ultra HDR writer is enabled, never silently flatten a
-    # source containing HDR/gain-map evidence into an ordinary SDR JPEG.
+    """Convert one Live Photo pair to an SDR or experimental Ultra HDR Motion Photo."""
     from live2motion_hdr import probe_image
 
     image_probe = probe_image(photo)
     if image_probe.hdr_candidate:
-        classification = (
-            "Apple HDR gain-map source metadata validated"
-            if image_probe.hdr_validated
-            else "possible HDR/gain-map source detected but not fully validated"
-        )
-        raise RuntimeError(
-            f"{classification} ({image_probe.kind}). The v1.5 Ultra HDR writer "
-            "is not enabled yet, so conversion was stopped to avoid losing HDR. "
-            "No output was written and the original pair was left untouched."
-        )
+        if not image_probe.hdr_validated:
+            raise RuntimeError(
+                f"Possible HDR source detected ({image_probe.kind}), but Apple gain-map "
+                "metadata is not fully validated. Conversion stopped; originals were left untouched."
+            )
+        if image_probe.kind != "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
+            raise RuntimeError(
+                f"HDR source type '{image_probe.kind}' is not yet supported by the Apple HEIC "
+                "gain-map pipeline. Conversion stopped without writing output."
+            )
+        if samsung:
+            raise RuntimeError(
+                "Ultra HDR Motion Photo uses the strict Google Motion Photo 1.0 profile. "
+                "The legacy Samsung SEF trailer cannot be appended after its terminal video. "
+                "Re-run with --no-samsung to use the standards-based HDR profile; "
+                "Samsung Gallery compatibility is not yet device-validated."
+            )
+
+        # HDR video must never be silently transcoded to 8-bit SDR by the optional H.264 path.
+        if h264:
+            from live2motion_hdr import probe_video
+            video_probe = probe_video(mov)
+            if video_probe.hdr_signalled or video_probe.possible_hdr:
+                raise RuntimeError(
+                    "The source MOV may contain HDR video metadata. H.264 re-encoding is "
+                    "disabled for this pair to avoid silently losing HDR video information."
+                )
+            if video_probe.status in {"UNPROBED_NO_FFPROBE", "PROBE_FAILED"}:
+                raise RuntimeError(
+                    "Video HDR status could not be determined. Install ffprobe or disable "
+                    "the H.264 re-encode option so the video can be stream-copied."
+                )
+
+        from live2motion_apple_hdr import reconstruct_apple_hdr_linear_rgba16f
+        from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
+        from live2motion_motion_photo import motion_photo_filename, write_ultrahdr_motion_photo
+
+        final_out = out
+        if not final_out.stem.upper().endswith("MP"):
+            final_out = final_out.with_name(motion_photo_filename(final_out.stem))
+        final_out.parent.mkdir(parents=True, exist_ok=True)
+
+        # All intermediate HDR assets remain in a private per-job scratch directory.
+        # The source HEIC and MOV are only read, never modified.
+        with tempfile.TemporaryDirectory(prefix=".live2motion-hdr-", dir=str(final_out.parent)) as td:
+            scratch = Path(td)
+            reconstruction = reconstruct_apple_hdr_linear_rgba16f(photo, scratch / "reconstruction")
+            ultrahdr_path = scratch / "primary_ultrahdr.jpg"
+            encode_ultrahdr_from_reconstruction(
+                reconstruction["base_jpeg"],
+                reconstruction["hdr_rgba16f"],
+                reconstruction["metadata_json"],
+                ultrahdr_path,
+            )
+
+            mp4_bytes = mov_to_mp4(mov, h264=False if not h264 else h264)
+            mp4_path = scratch / "motion_video.mp4"
+            mp4_path.write_bytes(mp4_bytes)
+
+            write_ultrahdr_motion_photo(
+                ultrahdr_path,
+                mp4_path,
+                final_out,
+                presentation_timestamp_us=-1,
+            )
+            base_bytes = Path(reconstruction["base_jpeg"]).read_bytes()
+            timestamp = capture_time(photo, base_bytes)
+            os.utime(final_out, (timestamp, timestamp))
+        return final_out
 
     mp4 = mov_to_mp4(mov, h264)
     base = to_jpeg_bytes(photo)
     tail = samsung_trailer(mp4) if samsung else mp4
-    # Google's offset counts from end-of-file back to the start of the MP4; only bytes
-    # AFTER the MP4 (the Samsung directory) are 'padding'.
+    # Google's legacy offset counts from end-of-file back to the start of the MP4;
+    # only bytes AFTER the MP4 (the Samsung directory) are 'padding'.
     after = (len(tail) - len(mp4) - (4 + 4 + len(SEF_NAME))) if samsung else 0
     data = insert_xmp(base, build_xmp(len(mp4), padding=after)) + tail
     verify(data, samsung)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".part")
     tmp.write_bytes(data)
-    t = capture_time(photo, base)
-    os.utime(tmp, (t, t))         # keeps gallery sort order / date
-    tmp.replace(out)              # only finished, verified files get the real name
+    timestamp = capture_time(photo, base)
+    os.utime(tmp, (timestamp, timestamp))
+    tmp.replace(out)
     return out
 
 def _job(args):
@@ -233,16 +291,20 @@ def scan(folder: Path, exclude: Path):
 
 
 def out_names(pairs, root: Path, out_dir: Path, prefix: str, flat: bool):
+    """Choose Motion Photo 1.0-compliant names with the required MP suffix."""
+    from live2motion_motion_photo import motion_photo_filename
+
     if not flat:
         for p, m in pairs:
-            yield p, m, out_dir / p.relative_to(root).parent / f"{prefix}{p.stem}.jpg"
+            stem = f"{prefix}{p.stem}"
+            yield p, m, out_dir / p.relative_to(root).parent / motion_photo_filename(stem)
         return
     count = {}
     for p, _ in pairs:
         count[p.stem.lower()] = count.get(p.stem.lower(), 0) + 1
     for p, m in pairs:
         stem = p.stem if count[p.stem.lower()] == 1 else f"{p.parent.name}_{p.stem}"
-        yield p, m, out_dir / f"{prefix}{stem}.jpg"
+        yield p, m, out_dir / motion_photo_filename(f"{prefix}{stem}")
 
 
 def looks_complete(path: Path) -> bool:

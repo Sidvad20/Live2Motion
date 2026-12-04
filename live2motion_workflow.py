@@ -17,18 +17,24 @@ import live2motion as converter
 
 
 def verify_file(path, samsung):
-    """Verify Motion Photo XMP, embedded MP4 offset, and optional Samsung trailer."""
+    """Verify either legacy v1.2 output or standards-based Ultra HDR Motion Photo 1.0."""
     data = path.read_bytes()
     if len(data) <= 1024:
         raise ValueError("output is unexpectedly small")
-    converter.verify(data, samsung)
+    try:
+        converter.verify(data, samsung)
+        return
+    except (ValueError, struct.error):
+        # Motion Photo 1.0 deliberately omits the legacy MicroVideoOffset and SEF trailer.
+        from live2motion_motion_photo import verify_ultrahdr_motion_photo
+        verify_ultrahdr_motion_photo(data)
 
 
 def looks_complete(path, samsung):
     try:
         verify_file(path, samsung)
         return True
-    except (OSError, ValueError, struct.error):
+    except Exception:
         return False
 
 
