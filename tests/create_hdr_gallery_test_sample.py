@@ -19,8 +19,8 @@ from PIL import Image, ImageCms
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from live2motion_motion_photo import (  # noqa: E402
-    verify_ultrahdr_motion_photo,
-    write_ultrahdr_motion_photo,
+    verify_ultrahdr_hybrid_motion_photo,
+    write_ultrahdr_hybrid_motion_photo,
 )
 
 WIDTH = 512
@@ -91,7 +91,7 @@ def main() -> int:
     raw_path = out_dir / "test_scene_hdr_rgba16f.bin"
     primary_path = out_dir / "test_scene_ultrahdr.jpg"
     video_path = out_dir / "test_scene_motion.mp4"
-    final_path = out_dir / "Live2Motion_UltraHDR_MotionPhoto_TEST.jpg"
+    final_path = out_dir / "MVIMG_Live2MotionUltraHDRMP.jpg"
 
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
     Image.fromarray(sdr_u8, mode="RGB").save(
@@ -149,39 +149,41 @@ def main() -> int:
     if video_path.stat().st_size < 2048:
         raise RuntimeError("Generated MP4 is unexpectedly small")
 
-    package = write_ultrahdr_motion_photo(
+    package = write_ultrahdr_hybrid_motion_photo(
         primary_path, video_path, final_path, presentation_timestamp_us=-1
     )
-    verification = verify_ultrahdr_motion_photo(final_path.read_bytes())
-    if not verification["video_terminal"]:
-        raise RuntimeError("Motion Photo video is not terminal")
-    if verification["item_semantics"] != ["Primary", "GainMap", "MotionPhoto"]:
-        raise RuntimeError("Motion Photo item directory is invalid")
+    verification = verify_ultrahdr_hybrid_motion_photo(final_path.read_bytes())
+    if not verification["samsung_sef_present"] or not verification["google_legacy_microvideo_present"]:
+        raise RuntimeError("Hybrid Samsung SEF / Google legacy metadata is incomplete")
+    if verification["video_length"] <= 0:
+        raise RuntimeError("Hybrid Motion Photo video item is missing")
 
     guide = out_dir / "READ_ME_FIRST.txt"
     guide.write_text(
-        "Live2Motion Ultra HDR + Motion Photo 1.0 — Samsung Gallery test\n"
-        "===============================================================\n\n"
-        "This is a synthetic test scene, not a converted personal photo.\n"
-        "It contains an Ultra HDR JPEG (MPF gain map + HDR metadata) and a real,\n"
-        "playable MP4 appended as a Google Motion Photo 1.0 item.\n\n"
-        "TEST ON YOUR GALAXY S23 ULTRA\n"
-        "1. Transfer the JPG directly to the phone (USB or Quick Share).\n"
-        "2. Open it in Samsung Gallery.\n"
-        "3. Check whether View motion photo appears and whether the clip plays.\n"
-        "4. View the still on the phone's display and look for an HDR highlight effect.\n"
-        "5. Report motion playback and HDR appearance separately.\n\n"
-        "Note: Computer-side validation confirms container structure, not Samsung\n"
-        "Gallery compatibility or visible HDR rendering.\n",
+        "Live2Motion Hybrid Ultra HDR Motion Photo — Samsung + Google test\\n"
+        "===================================================================\\n\\n"
+        "This is a synthetic test scene, not a converted personal photograph.\\n"
+        "It contains an Ultra HDR JPEG (MPF gain map + HDR XMP), Google legacy\\n"
+        "MicroVideo metadata, Samsung MotionPhoto_Data, a playable MP4, and the\\n"
+        "Samsung SEFH/SEFT footer.\\n\\n"
+        "TEST ON YOUR GALAXY S23 ULTRA\\n"
+        "1. Transfer this exact JPG directly by USB or Quick Share.\\n"
+        "2. Open it in Samsung Gallery and test View motion photo playback.\\n"
+        "3. Open the same file in Google Photos and check motion playback.\\n"
+        "4. Check that the Ultra HDR highlight effect remains visible.\\n\\n"
+        "This is a legacy cross-vendor compatibility profile, not strict Motion\\n"
+        "Photo Format 1.0: the Samsung SEF footer follows the MP4, and Google\\n"
+        "compatibility relies on the legacy MicroVideoOffset metadata. Device\\n"
+        "behaviour must be confirmed in both apps.\\n",
         encoding="utf-8",
     )
-    zip_path = out_dir / "Live2Motion_UltraHDR_Samsung_Gallery_Test.zip"
+    zip_path = out_dir / "Live2Motion_UltraHDR_Hybrid_Gallery_Test.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(final_path, final_path.name)
         zf.write(guide, guide.name)
 
     print(
-        "HDR gallery test sample created and verified: "
+        "Hybrid HDR gallery test sample created and verified: "
         f"{final_path.stat().st_size} bytes; video={verification['video_length']} bytes; "
         f"zip={zip_path.stat().st_size} bytes"
     )
