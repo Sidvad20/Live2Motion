@@ -35,4 +35,4 @@ This is the next local UI prototype for the single **Obsidian Champagne** dark t
 - Tkinter UI smoke test under a virtual display: passed.
 - Synthetic CSV integration test: passed for report loading, dashboard counters, queue population, Ready/Unmatched filters, and selected-row details.
 - Full media conversion and Windows EXE testing: not performed in this environment.
-- No GitHub branch or release was changed as part of this local prototype.
+- This prototype package is stored on `beta/v1.5.0` for review and Windows testing; it is not a public release. The `main` branch and v1.2.0 release remain unchanged.
