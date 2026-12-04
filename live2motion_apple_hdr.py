@@ -313,3 +313,256 @@ def extract_apple_gainmap_assets(photo_path: str | Path, output_dir: str | Path)
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"base_jpeg": str(base_path), "gainmap_jpeg": str(gain_path),
             "metadata_json": str(metadata_path), "evidence": evidence.to_dict()}
+
+
+# ---------------------------------------------------------------------------
+# Apple gain-map -> linear HDR reconstruction (before Ultra HDR re-encoding)
+# ---------------------------------------------------------------------------
+
+def _linearize_srgb(values):
+    """Decode sRGB / Display-P3 transfer-encoded values to linear light."""
+    import numpy as np
+
+    v = np.clip(np.asarray(values, dtype=np.float32), 0.0, 1.0)
+    return np.where(
+        v <= 0.04045,
+        v / 12.92,
+        np.power((v + 0.055) / 1.055, 2.4),
+    ).astype(np.float32, copy=False)
+
+
+def _linearize_rec709(values):
+    """Decode a Rec.709 transfer-encoded Apple gain-map sample to linear."""
+    import numpy as np
+
+    v = np.clip(np.asarray(values, dtype=np.float32), 0.0, 1.0)
+    return np.where(
+        v < 0.081,
+        v / 4.5,
+        np.power((v + 0.099) / 1.099, 1.0 / 0.45),
+    ).astype(np.float32, copy=False)
+
+
+def reconstruct_apple_hdr_pixels(sdr_encoded, gain_encoded, headroom: float):
+    """Apply Apple's documented gain-map equation to encoded SDR/gain samples.
+
+    sdr_encoded is RGB in the supported source ICC transfer function.
+    gain_encoded is a single-channel Rec.709-encoded gain image.
+    The returned RGB values are linear in the source primaries, with 1.0
+    representing SDR reference white.
+    """
+    import numpy as np
+
+    if not math.isfinite(float(headroom)) or float(headroom) < 1.0:
+        raise ValueError("HDR headroom must be a finite value >= 1.0")
+    sdr = np.asarray(sdr_encoded)
+    gain = np.asarray(gain_encoded)
+    if sdr.ndim != 3 or sdr.shape[-1] != 3:
+        raise ValueError("SDR input must be an HxWx3 RGB array")
+    if gain.ndim != 2 or gain.shape != sdr.shape[:2]:
+        raise ValueError("Gain map must be a single-channel array matching the SDR dimensions")
+
+    sdr_linear = _linearize_srgb(sdr.astype(np.float32) / 255.0)
+    gain_linear = _linearize_rec709(gain.astype(np.float32) / 255.0)
+    return sdr_linear * (
+        1.0 + (float(headroom) - 1.0) * gain_linear[..., None]
+    )
+
+
+def _supported_source_gamut(icc_profile: bytes | None) -> tuple[str, str]:
+    """Return the explicitly supported linearization/gamut pair for an ICC."""
+    if not icc_profile:
+        raise ValueError("The source HEIC has no embedded ICC profile; refusing to guess its color space")
+    try:
+        from io import BytesIO
+        from PIL import ImageCms
+
+        profile = ImageCms.ImageCmsProfile(BytesIO(icc_profile))
+        description = ImageCms.getProfileDescription(profile).strip()
+    except Exception as exc:
+        raise ValueError(f"The source ICC profile could not be read: {exc}") from exc
+
+    normalized = description.casefold()
+    if "display p3" in normalized or "display-p3" in normalized:
+        return "DISPLAY_P3", description
+    if "srgb" in normalized:
+        return "BT_709", description
+    raise ValueError(
+        f"Unsupported source ICC profile '{description}'. "
+        "Only Display P3 and sRGB transfer functions are supported by this first reconstruction path."
+    )
+
+
+def reconstruct_apple_hdr_linear_rgba16f(
+    photo_path: str | Path,
+    output_dir: str | Path,
+    *,
+    tile_rows: int = 128,
+) -> dict[str, Any]:
+    """Reconstruct Apple's HDR rendition into linear P3/sRGB RGBA half-float.
+
+    The source Apple SDR base JPEG is retained with its ICC profile. The raw
+    HDR file is intended for libultrahdr's API-3 raw-HDR + compressed-SDR path.
+    This is not yet an Ultra HDR JPEG and does not create a Motion Photo.
+    """
+    if tile_rows < 1:
+        raise ValueError("tile_rows must be at least 1")
+
+    try:
+        import numpy as np
+        import pillow_heif
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError(
+            "Apple HDR reconstruction requires pillow-heif, Pillow and numpy"
+        ) from exc
+
+    source, target = Path(photo_path), Path(output_dir)
+    target.mkdir(parents=True, exist_ok=True)
+
+    heif = pillow_heif.open_heif(source, convert_hdr_to_8bit=False)
+    info = heif.info or {}
+    ids = (info.get("aux") or {}).get(APPLE_HDR_GAINMAP_AUX) or []
+    if not ids:
+        raise ValueError("No Apple HDR gain-map auxiliary image is present")
+
+    raw_fallback = source.read_bytes() if not info.get("xmp") else None
+    evidence = inspect_apple_gainmap(
+        info, heif.size, heif.get_aux_image, raw_file_bytes=raw_fallback
+    )
+    if not evidence.hdr_validated:
+        details = "; ".join(evidence.errors + evidence.warnings)
+        raise ValueError("Apple gain-map evidence failed validation: " + details)
+
+    headroom = evidence.calculated_headroom
+    if headroom is None or headroom >= (10000.0 / 203.0):
+        raise ValueError("Apple HDR headroom is outside libultrahdr half-float's supported nominal range")
+
+    primary = heif.to_pillow()
+    gain_aux = heif.get_aux_image(ids[0])
+    gain_source = gain_aux.to_pillow()
+
+    if primary.size != tuple(heif.size):
+        raise ValueError(
+            f"Primary image dimensions changed during decode ({primary.size} vs {heif.size}); "
+            "orientation handling needs explicit validation."
+        )
+    if not _monochrome_or_equal_rgb(gain_source):
+        raise ValueError("Decoded Apple gain map is not a verified single-channel luminance map")
+    if gain_source.size != (evidence.gainmap_width, evidence.gainmap_height):
+        raise ValueError("Gain-map dimensions changed during Pillow conversion")
+    if gain_source.mode not in {"L", "RGB", "RGBA"}:
+        raise ValueError(
+            f"Unsupported Apple gain-map sample mode '{gain_source.mode}'; "
+            "this path requires an 8-bit gain map."
+        )
+    if gain_source.mode in {"RGB", "RGBA"} and gain_source.getextrema()[0][1] > 255:
+        raise ValueError("Apple gain-map values exceed the supported 8-bit range")
+
+    icc_profile = info.get("icc_profile") or primary.info.get("icc_profile")
+    color_gamut, profile_description = _supported_source_gamut(icc_profile)
+    primary_rgb = primary.convert("RGB")
+    if primary_rgb.size != tuple(heif.size):
+        raise ValueError("Primary SDR base could not be normalised to the HEIF canvas dimensions")
+
+    gain = gain_source.convert("L")
+    width, height = primary_rgb.size
+    gain_full = gain.resize((width, height), resample=Image.Resampling.BICUBIC)
+
+    base_path = target / "apple_sdr_base.jpg"
+    base_part = target / "apple_sdr_base.jpg.part"
+    raw_path = target / "apple_hdr_linear_rgba16f.bin"
+    raw_part = target / "apple_hdr_linear_rgba16f.bin.part"
+    metadata_path = target / "apple_hdr_reconstruction.json"
+    exif = _jpeg_exif_payload(info.get("exif"))
+
+    primary_rgb.save(
+        base_part,
+        format="JPEG",
+        quality=100,
+        subsampling=0,
+        optimize=False,
+        progressive=False,
+        exif=exif,
+        icc_profile=icc_profile,
+    )
+
+    max_expected = float(headroom)
+    rows_written = 0
+    try:
+        with base_part.open("rb") as check:
+            if check.read(2) != b"\\xff\\xd8":
+                raise ValueError("Generated SDR base is not a valid JPEG")
+        with raw_part.open("wb") as stream:
+            for top in range(0, height, tile_rows):
+                bottom = min(height, top + tile_rows)
+                sdr_tile = np.asarray(
+                    primary_rgb.crop((0, top, width, bottom)), dtype=np.uint8
+                )
+                gain_tile = np.asarray(
+                    gain_full.crop((0, top, width, bottom)), dtype=np.uint8
+                )
+                hdr_tile = reconstruct_apple_hdr_pixels(
+                    sdr_tile, gain_tile, headroom
+                )
+                if not np.isfinite(hdr_tile).all():
+                    raise ValueError("HDR reconstruction produced a non-finite pixel")
+                if hdr_tile.min() < 0.0 or hdr_tile.max() > max_expected + 1e-4:
+                    raise ValueError("HDR reconstruction produced values outside the declared headroom")
+                rgba = np.empty((bottom - top, width, 4), dtype="<f2")
+                rgba[..., :3] = hdr_tile
+                rgba[..., 3] = 1.0
+                stream.write(rgba.tobytes(order="C"))
+                rows_written += bottom - top
+            stream.flush()
+
+        expected_bytes = width * height * 8
+        actual_bytes = raw_part.stat().st_size
+        if rows_written != height or actual_bytes != expected_bytes:
+            raise OSError(
+                f"Half-float output size mismatch: expected {expected_bytes}, wrote {actual_bytes}"
+            )
+        raw_part.replace(raw_path)
+        base_part.replace(base_path)
+    except Exception:
+        raw_part.unlink(missing_ok=True)
+        base_part.unlink(missing_ok=True)
+        raise
+
+    metadata = {
+        "schema_version": 1,
+        "source_filename": source.name,
+        "source_size": [width, height],
+        "gainmap_size": [evidence.gainmap_width, evidence.gainmap_height],
+        "apple_hdr_gain_map_version": evidence.xmp_version,
+        "apple_makernote_33": evidence.maker_note_33,
+        "apple_makernote_48": evidence.maker_note_48,
+        "headroom_linear": headroom,
+        "headroom_xmp": evidence.xmp_headroom,
+        "source_icc_description": profile_description,
+        "color_gamut": color_gamut,
+        "color_transfer": "LINEAR",
+        "raw_pixel_format": "RGBAHalfFloat",
+        "raw_endianness": "little",
+        "raw_stride_pixels": width,
+        "raw_bytes": raw_path.stat().st_size,
+        "gainmap_upsample_filter": "bicubic",
+        "gainmap_transfer_decode": "Rec.709 EOTF",
+        "sdr_transfer_decode": "sRGB EOTF",
+        "reconstruction_equation": "HDR_linear = SDR_linear * (1 + (headroom - 1) * gainmap_linear)",
+        "source_evidence_validated": True,
+        "android_ultrahdr_translation_validated": False,
+        "ultrahdr_jpeg_created": False,
+    }
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {
+        "base_jpeg": str(base_path),
+        "hdr_rgba16f": str(raw_path),
+        "metadata_json": str(metadata_path),
+        "width": width,
+        "height": height,
+        "bytes": raw_path.stat().st_size,
+        "headroom": headroom,
+        "color_gamut": color_gamut,
+        "source_evidence": evidence.to_dict(),
+    }

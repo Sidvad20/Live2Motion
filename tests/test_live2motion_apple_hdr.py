@@ -118,5 +118,114 @@ class AppleExtractionTests(unittest.TestCase):
                     apple.extract_apple_gainmap_assets(source, Path(td) / "scratch")
 
 
+class AppleLinearReconstructionTests(unittest.TestCase):
+    def test_srgb_transfer_endpoints_and_midpoint(self):
+        import numpy as np
+
+        result = apple._linearize_srgb(np.array([0.0, 0.04045, 0.5, 1.0], dtype=np.float32))
+        self.assertAlmostEqual(float(result[0]), 0.0, places=7)
+        self.assertAlmostEqual(float(result[1]), 0.04045 / 12.92, places=6)
+        self.assertAlmostEqual(float(result[2]), 0.21404114, places=6)
+        self.assertAlmostEqual(float(result[3]), 1.0, places=6)
+
+    def test_rec709_transfer_endpoints_and_midpoint(self):
+        import numpy as np
+
+        result = apple._linearize_rec709(np.array([0.0, 0.081, 0.5, 1.0], dtype=np.float32))
+        self.assertAlmostEqual(float(result[0]), 0.0, places=7)
+        self.assertAlmostEqual(float(result[1]), 0.081 / 4.5, places=6)
+        self.assertAlmostEqual(float(result[2]), 0.2595894, places=5)
+        self.assertAlmostEqual(float(result[3]), 1.0, places=6)
+
+    def test_apple_equation_uses_headroom_and_gain(self):
+        import numpy as np
+
+        sdr = np.array([[[128, 128, 128], [255, 255, 255]]], dtype=np.uint8)
+        gain = np.array([[0, 255]], dtype=np.uint8)
+        headroom = 4.5051989182
+        result = apple.reconstruct_apple_hdr_pixels(sdr, gain, headroom)
+        base_linear = float(apple._linearize_srgb(np.array([128 / 255], dtype=np.float32))[0])
+        self.assertAlmostEqual(float(result[0, 0, 0]), base_linear, places=6)
+        self.assertAlmostEqual(float(result[0, 1, 0]), headroom, places=5)
+        self.assertTrue(np.all(result[0, 1] >= result[0, 0]))
+
+    def test_reconstruction_rejects_invalid_shapes_and_headroom(self):
+        import numpy as np
+
+        with self.assertRaisesRegex(ValueError, "finite value"):
+            apple.reconstruct_apple_hdr_pixels(
+                np.zeros((2, 2, 3), dtype=np.uint8),
+                np.zeros((2, 2), dtype=np.uint8),
+                0.5,
+            )
+        with self.assertRaisesRegex(ValueError, "single-channel"):
+            apple.reconstruct_apple_hdr_pixels(
+                np.zeros((2, 2, 3), dtype=np.uint8),
+                np.zeros((2, 2, 3), dtype=np.uint8),
+                2.0,
+            )
+
+
+class AppleHdrRawAssetTests(unittest.TestCase):
+    def test_creates_tiled_rgba_half_float_for_supported_srgb_source(self):
+        import numpy as np
+        from PIL import ImageCms
+
+        primary = Image.new("RGB", (4, 4), (128, 128, 128))
+        gain = Image.new("L", (2, 2), 255)
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        aux = types.SimpleNamespace(
+            data=b"decoded", size=(2, 2), mode="L", to_pillow=lambda: gain.copy()
+        )
+        heif = types.SimpleNamespace(
+            info={
+                "aux": {apple.APPLE_HDR_GAINMAP_AUX: [7]},
+                "xmp": make_xmp(),
+                "exif": make_exif(),
+                "icc_profile": icc,
+            },
+            size=(4, 4),
+            get_aux_image=lambda _id: aux,
+            to_pillow=lambda: primary.copy(),
+        )
+        fake = types.SimpleNamespace(open_heif=mock.Mock(return_value=heif))
+        with tempfile.TemporaryDirectory() as td:
+            source, scratch = Path(td) / "sample.heic", Path(td) / "scratch"
+            source.write_bytes(b"sample")
+            with mock.patch.dict("sys.modules", {"pillow_heif": fake}):
+                result = apple.reconstruct_apple_hdr_linear_rgba16f(
+                    source, scratch, tile_rows=2
+                )
+            raw = np.fromfile(result["hdr_rgba16f"], dtype="<f2").reshape(4, 4, 4)
+            self.assertEqual(raw.shape, (4, 4, 4))
+            self.assertTrue(np.all(raw[..., 3] == 1.0))
+            self.assertTrue(np.all(raw[..., :3] > 1.0))
+            metadata = json.loads(Path(result["metadata_json"]).read_text())
+            self.assertEqual(metadata["raw_pixel_format"], "RGBAHalfFloat")
+            self.assertFalse(metadata["android_ultrahdr_translation_validated"])
+
+    def test_unsupported_icc_profile_is_rejected(self):
+        from PIL import ImageCms
+
+        primary = Image.new("RGB", (4, 4), (128, 128, 128))
+        gain = Image.new("L", (2, 2), 255)
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB")).tobytes()
+        aux = types.SimpleNamespace(data=b"decoded", size=(2, 2), mode="L", to_pillow=lambda: gain.copy())
+        heif = types.SimpleNamespace(
+            info={"aux": {apple.APPLE_HDR_GAINMAP_AUX: [7]}, "xmp": make_xmp(),
+                  "exif": make_exif(), "icc_profile": icc},
+            size=(4, 4), get_aux_image=lambda _id: aux, to_pillow=lambda: primary.copy()
+        )
+        fake = types.SimpleNamespace(open_heif=mock.Mock(return_value=heif))
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "sample.heic"
+            source.write_bytes(b"sample")
+            with mock.patch.dict("sys.modules", {"pillow_heif": fake}):
+                with self.assertRaisesRegex(ValueError, "Unsupported source ICC profile"):
+                    apple.reconstruct_apple_hdr_linear_rgba16f(source, Path(td) / "scratch")
+
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
