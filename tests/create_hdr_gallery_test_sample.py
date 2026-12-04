@@ -160,21 +160,21 @@ def main() -> int:
 
     guide = out_dir / "READ_ME_FIRST.txt"
     guide.write_text(
-        "Live2Motion Hybrid Ultra HDR Motion Photo — Samsung + Google test\\n"
-        "===================================================================\\n\\n"
-        "This is a synthetic test scene, not a converted personal photograph.\\n"
-        "It contains an Ultra HDR JPEG (MPF gain map + HDR XMP), Google legacy\\n"
-        "MicroVideo metadata, Samsung MotionPhoto_Data, a playable MP4, and the\\n"
-        "Samsung SEFH/SEFT footer.\\n\\n"
-        "TEST ON YOUR GALAXY S23 ULTRA\\n"
-        "1. Transfer this exact JPG directly by USB or Quick Share.\\n"
-        "2. Open it in Samsung Gallery and test View motion photo playback.\\n"
-        "3. Open the same file in Google Photos and check motion playback.\\n"
-        "4. Check that the Ultra HDR highlight effect remains visible.\\n\\n"
-        "This is a legacy cross-vendor compatibility profile, not strict Motion\\n"
-        "Photo Format 1.0: the Samsung SEF footer follows the MP4, and Google\\n"
-        "compatibility relies on the legacy MicroVideoOffset metadata. Device\\n"
-        "behaviour must be confirmed in both apps.\\n",
+        "Live2Motion Hybrid Ultra HDR Motion Photo — Samsung + Google test\n"
+        "===================================================================\n\n"
+        "This is a synthetic test scene, not a converted personal photograph.\n"
+        "It contains an Ultra HDR JPEG (MPF gain map + HDR XMP), Google legacy\n"
+        "MicroVideo metadata, Samsung MotionPhoto_Data, a playable MP4, and the\n"
+        "Samsung SEFH/SEFT footer.\n\n"
+        "TEST ON YOUR GALAXY S23 ULTRA\n"
+        "1. Transfer this exact JPG directly by USB or Quick Share.\n"
+        "2. Open it in Samsung Gallery and test View motion photo playback.\n"
+        "3. Open the same file in Google Photos and check motion playback.\n"
+        "4. Check that the Ultra HDR highlight effect remains visible.\n\n"
+        "This is a legacy cross-vendor compatibility profile, not strict Motion\n"
+        "Photo Format 1.0: the Samsung SEF footer follows the MP4, and Google\n"
+        "compatibility relies on the legacy MicroVideoOffset metadata. Device\n"
+        "behaviour must be confirmed in both apps.\n",
         encoding="utf-8",
     )
     zip_path = out_dir / "Live2Motion_UltraHDR_Hybrid_Gallery_Test.zip"
