@@ -12,3 +12,4 @@ Planning documents for the consolidated Live2Motion v1.5.0 release.
 8. [Implementation Estimate and Risk Register](07-IMPLEMENTATION-ESTIMATE-AND-RISK-REGISTER.md) — engineering effort, milestones, risks and scope controls.
 
 These are planning documents only. They do not represent implemented or tested v1.5 functionality.
+9. [UI Prototype Implementation Notes](08-UI-PROTOTYPE-IMPLEMENTATION.md) — current GUI scope, retained worker integration, limitations and validation.
