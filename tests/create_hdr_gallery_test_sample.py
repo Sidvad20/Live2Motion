@@ -126,7 +126,7 @@ def main() -> int:
     if result.returncode != 0:
         raise RuntimeError("Native Ultra HDR encode failed: " + (result.stderr or result.stdout)[-3000:])
     encoded = primary_path.read_bytes()
-    if b"MPF\\x00" not in encoded or b"hdrgm" not in encoded:
+    if b"MPF\x00" not in encoded or b"hdrgm" not in encoded:
         raise RuntimeError("Encoder output is missing MPF or gain-map XMP evidence")
 
     # Build an actual playable MP4 clip of the same generated scene.
@@ -160,19 +160,19 @@ def main() -> int:
 
     guide = out_dir / "READ_ME_FIRST.txt"
     guide.write_text(
-        "Live2Motion Ultra HDR + Motion Photo 1.0 — Samsung Gallery test\\n"
-        "===============================================================\\n\\n"
-        "This is a synthetic test scene, not a converted personal photo.\\n"
-        "It contains an Ultra HDR JPEG (MPF gain map + HDR metadata) and a real,\\n"
-        "playable MP4 appended as a Google Motion Photo 1.0 item.\\n\\n"
-        "TEST ON YOUR GALAXY S23 ULTRA\\n"
-        "1. Transfer the JPG directly to the phone (USB or Quick Share).\\n"
-        "2. Open it in Samsung Gallery.\\n"
-        "3. Check whether View motion photo appears and whether the clip plays.\\n"
-        "4. View the still on the phone's display and look for an HDR highlight effect.\\n"
-        "5. Report motion playback and HDR appearance separately.\\n\\n"
-        "Note: Computer-side validation confirms container structure, not Samsung\\n"
-        "Gallery compatibility or visible HDR rendering.\\n",
+        "Live2Motion Ultra HDR + Motion Photo 1.0 — Samsung Gallery test\n"
+        "===============================================================\n\n"
+        "This is a synthetic test scene, not a converted personal photo.\n"
+        "It contains an Ultra HDR JPEG (MPF gain map + HDR metadata) and a real,\n"
+        "playable MP4 appended as a Google Motion Photo 1.0 item.\n\n"
+        "TEST ON YOUR GALAXY S23 ULTRA\n"
+        "1. Transfer the JPG directly to the phone (USB or Quick Share).\n"
+        "2. Open it in Samsung Gallery.\n"
+        "3. Check whether View motion photo appears and whether the clip plays.\n"
+        "4. View the still on the phone's display and look for an HDR highlight effect.\n"
+        "5. Report motion playback and HDR appearance separately.\n\n"
+        "Note: Computer-side validation confirms container structure, not Samsung\n"
+        "Gallery compatibility or visible HDR rendering.\n",
         encoding="utf-8",
     )
     zip_path = out_dir / "Live2Motion_UltraHDR_Samsung_Gallery_Test.zip"
