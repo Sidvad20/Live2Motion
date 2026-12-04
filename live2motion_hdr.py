@@ -39,6 +39,7 @@ class ImageProbe:
     hdr_validated: bool = False
     reason: str = ""
     warnings: list[str] = field(default_factory=list)
+    apple_gainmap_evidence: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -181,6 +182,44 @@ def _probe_heif(path: Path) -> ImageProbe:
     bit_depth = info.get("bit_depth")
     aux = info.get("aux") or {}
     aux_types = sorted(str(item) for item in aux.keys())
+    apple_ids = aux.get("urn:com:apple:photo:2020:aux:hdrgainmap") or []
+
+    if apple_ids:
+        from live2motion_apple_hdr import inspect_apple_gainmap
+
+        raw_fallback = path.read_bytes() if not info.get("xmp") else None
+        evidence = inspect_apple_gainmap(
+            info, (int(width), int(height)), heif.get_aux_image,
+            raw_file_bytes=raw_fallback,
+        )
+        gainmap_size = (
+            (evidence.gainmap_width, evidence.gainmap_height)
+            if evidence.gainmap_width and evidence.gainmap_height else None
+        )
+        return ImageProbe(
+            str(path),
+            "APPLE_HDR_HEIC_GAINMAP_VALIDATED" if evidence.hdr_validated else "APPLE_HDR_HEIC_GAINMAP_CANDIDATE",
+            "HEIF",
+            width=int(width),
+            height=int(height),
+            bit_depth=int(bit_depth) if bit_depth is not None else None,
+            color_primaries=_enum_value(primaries),
+            transfer_characteristics=_enum_value(transfer),
+            auxiliary_types=aux_types,
+            gainmap_size=gainmap_size,
+            gainmap_mode=evidence.gainmap_mode,
+            gainmap_decoded=evidence.auxiliary_decoded,
+            hdr_candidate=True,
+            hdr_validated=evidence.hdr_validated,
+            reason=(
+                "Apple HDR gain-map source metadata, headroom, auxiliary decode and dimensions are internally consistent."
+                if evidence.hdr_validated else
+                "Apple gain-map auxiliary exists, but its source metadata has not passed all validation checks."
+            ),
+            warnings=evidence.warnings + evidence.errors,
+            apple_gainmap_evidence=evidence.to_dict(),
+        )
+
     result = ImageProbe(
         str(path), "SDR_HEIC", "HEIF",
         width=int(width), height=int(height),
@@ -190,38 +229,14 @@ def _probe_heif(path: Path) -> ImageProbe:
         auxiliary_types=aux_types,
         reason="No Apple HDR gain-map auxiliary image or explicit PQ/HLG transfer signal was detected.",
     )
-
-    apple_ids = aux.get(APPLE_HDR_GAINMAP_AUX) or []
-    if apple_ids:
-        result.kind = "APPLE_HDR_HEIC_GAINMAP_CANDIDATE"
-        result.hdr_candidate = True
-        result.reason = "Apple HDR gain-map auxiliary image is declared; required Apple metadata and gain-map interpretation are not yet validated."
-        try:
-            candidate = heif.get_aux_image(apple_ids[0])
-            _ = candidate.data  # Force decode to distinguish a readable item from a broken reference.
-            result.gainmap_size = tuple(int(v) for v in candidate.size)
-            result.gainmap_mode = str(candidate.mode)
-            result.gainmap_decoded = bool(result.gainmap_size[0] and result.gainmap_size[1])
-            if not result.gainmap_decoded:
-                result.warnings.append("Gain-map auxiliary image decoded with an invalid zero dimension.")
-        except Exception as exc:
-            result.warnings.append(f"Apple gain-map auxiliary item could not be decoded: {exc}")
-        result.warnings.append(
-            "Presence and decodability do not prove HDRGainMapVersion/MakerNote validity or Android metadata compatibility."
-        )
-    elif _is_hdr_transfer(transfer):
+    if _is_hdr_transfer(transfer):
         result.kind = "HDR_HEIC_SIGNALLED_NO_GAINMAP"
         result.hdr_candidate = True
         result.reason = "HEIF transfer characteristics indicate PQ or HLG, but no Apple HDR gain-map auxiliary image was found."
-        result.warnings.append(
-            "This source needs a separate HDR-image conversion path; it is not eligible for Apple gain-map translation yet."
-        )
+        result.warnings.append("This source needs a separate HDR-image conversion path; it is not eligible for Apple gain-map translation yet.")
     elif transfer is not None and bit_depth in (10, 12):
-        result.warnings.append(
-            "High bit depth is present, but no recognised PQ/HLG transfer signal or HDR gain map was found."
-        )
+        result.warnings.append("High bit depth is present, but no recognised PQ/HLG transfer signal or HDR gain map was found.")
     return result
-
 
 def probe_image(path: str | Path) -> ImageProbe:
     """Inspect a JPEG/HEIC still image without modifying it."""

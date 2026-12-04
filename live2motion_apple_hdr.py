@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Validate and extract Apple's HEIC HDR gain map for the v1.5 encoder pipeline.
+
+This checks Apple source metadata and writes scratch JPEG assets. It does not
+claim that Apple's gain map has already been translated to Android Ultra HDR.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import struct
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+APPLE_HDR_GAINMAP_AUX = "urn:com:apple:photo:2020:aux:hdrgainmap"
+
+
+@dataclass
+class AppleGainMapEvidence:
+    auxiliary_present: bool = False
+    auxiliary_id: int | None = None
+    auxiliary_decoded: bool = False
+    gainmap_width: int | None = None
+    gainmap_height: int | None = None
+    gainmap_mode: str | None = None
+    dimensions_match_apple_layout: bool = False
+    monochrome_validated: bool = False
+    xmp_version: str | None = None
+    xmp_headroom: float | None = None
+    maker_note_33: float | None = None
+    maker_note_48: float | None = None
+    calculated_headroom: float | None = None
+    headroom_matches_xmp: bool = False
+    metadata_validated: bool = False
+    hdr_validated: bool = False
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def apple_headroom_from_makernote(value_33: float, value_48: float) -> float:
+    """Apple's published piecewise MakerNote-to-linear-headroom calculation."""
+    a, b = float(value_33), float(value_48)
+    if not (math.isfinite(a) and math.isfinite(b)):
+        raise ValueError("Apple MakerNote values must be finite")
+    if a < 1.0:
+        stops = -20.0 * b + 1.8 if b <= 0.01 else -0.101 * b + 1.601
+    else:
+        stops = -70.0 * b + 3.0 if b <= 0.01 else -0.303 * b + 2.303
+    headroom = math.pow(2.0, max(stops, 0.0))
+    if not math.isfinite(headroom) or headroom < 1.0:
+        raise ValueError("Apple MakerNote values produced invalid HDR headroom")
+    return headroom
+
+
+def _tiff_value(data: bytes, entry: bytes, base: int, endian: str):
+    tag, typ, count = struct.unpack(endian + "HHI", entry[:8])
+    sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
+    if typ not in sizes or count < 1:
+        return tag, typ, count, None
+    size = sizes[typ] * count
+    if size <= 4:
+        raw = entry[8:8 + size]
+    else:
+        offset = struct.unpack(endian + "I", entry[8:12])[0]
+        start = base + offset
+        if start < 0 or start + size > len(data):
+            raise ValueError("TIFF value offset is outside metadata block")
+        raw = data[start:start + size]
+    if typ == 1: value = raw[0]
+    elif typ == 2: value = raw.rstrip(b"\0").decode("utf-8", "replace")
+    elif typ == 3: value = struct.unpack(endian + "H", raw[:2])[0]
+    elif typ == 4: value = struct.unpack(endian + "I", raw[:4])[0]
+    elif typ == 5:
+        n, d = struct.unpack(endian + "II", raw[:8]); value = n / d if d else None
+    elif typ == 6: value = struct.unpack("b", raw[:1])[0]
+    elif typ == 7: value = raw
+    elif typ == 8: value = struct.unpack(endian + "h", raw[:2])[0]
+    elif typ == 9: value = struct.unpack(endian + "i", raw[:4])[0]
+    elif typ == 10:
+        n, d = struct.unpack(endian + "ii", raw[:8]); value = n / d if d else None
+    elif typ == 11: value = struct.unpack(endian + "f", raw[:4])[0]
+    else: value = struct.unpack(endian + "d", raw[:8])[0]
+    return tag, typ, count, value
+
+
+def _ifd(data: bytes, offset: int, base: int, endian: str):
+    start = base + offset
+    if start < 0 or start + 2 > len(data):
+        raise ValueError("TIFF IFD offset is outside metadata block")
+    count = struct.unpack(endian + "H", data[start:start + 2])[0]
+    if count > 4096 or start + 2 + count * 12 > len(data):
+        raise ValueError("TIFF IFD count is invalid or truncated")
+    return [
+        _tiff_value(data, data[start + 2 + i * 12:start + 14 + i * 12], base, endian)
+        for i in range(count)
+    ]
+
+
+def parse_apple_makernote(exif_data: bytes | bytearray | None) -> dict[int, float]:
+    """Read Apple MakerNote entries 0x21 (33) and 0x30 (48)."""
+    if not exif_data:
+        return {}
+    data = bytes(exif_data)
+    candidates = [m.start() for pattern in (b"MM\0*", b"II*\0")
+                  if (m := re.search(re.escape(pattern), data))]
+    if not candidates:
+        raise ValueError("EXIF TIFF header not found")
+    tiff_base = candidates[0]
+    endian = ">" if data[tiff_base:tiff_base + 2] == b"MM" else "<"
+    magic = data[tiff_base + 2:tiff_base + 4]
+    if magic != (b"\0*" if endian == ">" else b"*\0"):
+        raise ValueError("unsupported EXIF TIFF header")
+    first_ifd = struct.unpack(endian + "I", data[tiff_base + 4:tiff_base + 8])[0]
+    ifd0 = _ifd(data, first_ifd, tiff_base, endian)
+    exif_offset = next((v for tag, typ, _, v in ifd0 if tag == 0x8769 and typ == 4), None)
+    if not isinstance(exif_offset, int):
+        return {}
+    exif_ifd = _ifd(data, exif_offset, tiff_base, endian)
+    maker_entry = next((e for e in exif_ifd if e[0] == 0x927C), None)
+    if not maker_entry:
+        return {}
+    _, _, maker_count, _ = maker_entry
+    count = struct.unpack(endian + "H", data[tiff_base + exif_offset:tiff_base + exif_offset + 2])[0]
+    maker_entry_pos = next(
+        tiff_base + exif_offset + 2 + i * 12
+        for i in range(count)
+        if struct.unpack(endian + "H", data[tiff_base + exif_offset + 2 + i * 12:
+                                                tiff_base + exif_offset + 4 + i * 12])[0] == 0x927C
+    )
+    if maker_count <= 4:
+        maker = data[maker_entry_pos + 8:maker_entry_pos + 8 + maker_count]
+    else:
+        maker_offset = struct.unpack(endian + "I", data[maker_entry_pos + 8:maker_entry_pos + 12])[0]
+        start = tiff_base + maker_offset
+        if start < 0 or start + maker_count > len(data):
+            raise ValueError("Apple MakerNote offset is outside EXIF metadata")
+        maker = data[start:start + maker_count]
+    if not maker.startswith(b"Apple iOS\0\0"):
+        return {}
+    if len(maker) < 16 or maker[12:14] not in (b"MM", b"II"):
+        raise ValueError("Apple MakerNote header is unsupported")
+    maker_endian = ">" if maker[12:14] == b"MM" else "<"
+    values = {}
+    for tag, typ, count, value in _ifd(maker, 14, 0, maker_endian):
+        if tag in (0x21, 0x30):
+            if typ not in (5, 10, 11, 12) or count != 1 or value is None:
+                raise ValueError(f"Apple MakerNote tag {tag} has unsupported representation")
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError(f"Apple MakerNote tag {tag} is not finite")
+            values[tag] = number
+    return values
+
+
+def _xmp_value(xmp: bytes | str | None, local_name: str) -> str | None:
+    if not xmp:
+        return None
+    text = xmp.decode("utf-8", "replace") if isinstance(xmp, (bytes, bytearray)) else str(xmp)
+    name = re.escape(local_name)
+    patterns = (
+        rf"<(?:[A-Za-z_][\w.-]*:)?{name}\b[^>]*>\s*([^<]+)\s*</(?:[A-Za-z_][\w.-]*:)?{name}\s*>",
+        rf"(?:[A-Za-z_][\w.-]*:)?{name}\s*=\s*['\"]([^'\"]+)['\"]",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def inspect_apple_gainmap(info: dict[str, Any], image_size: tuple[int, int],
+                          get_aux_image: Callable[[int], Any], *,
+                          raw_file_bytes: bytes | None = None) -> AppleGainMapEvidence:
+    """Validate source-side Apple HDR evidence; not Android compatibility."""
+    e = AppleGainMapEvidence()
+    ids = (info.get("aux") or {}).get(APPLE_HDR_GAINMAP_AUX) or []
+    e.auxiliary_present = bool(ids)
+    e.auxiliary_id = ids[0] if ids else None
+    xmp, exif = info.get("xmp") or b"", info.get("exif") or b""
+    if raw_file_bytes and not _xmp_value(xmp, "HDRGainMapVersion"):
+        xmp = raw_file_bytes
+    e.xmp_version = _xmp_value(xmp, "HDRGainMapVersion")
+    version_ok = bool(e.xmp_version and e.xmp_version.isdigit() and int(e.xmp_version) > 0)
+    headroom_text = _xmp_value(xmp, "HDRGainMapHeadroom")
+    if headroom_text:
+        try: e.xmp_headroom = float(headroom_text)
+        except ValueError: e.warnings.append("HDRGainMapHeadroom XMP value is not numeric.")
+    try:
+        maker = parse_apple_makernote(exif)
+        e.maker_note_33, e.maker_note_48 = maker.get(0x21), maker.get(0x30)
+    except ValueError as exc:
+        e.errors.append(f"Apple MakerNote could not be parsed: {exc}")
+    if e.maker_note_33 is not None and e.maker_note_48 is not None:
+        try:
+            e.calculated_headroom = apple_headroom_from_makernote(e.maker_note_33, e.maker_note_48)
+        except ValueError as exc:
+            e.errors.append(str(exc))
+    if e.calculated_headroom is not None and e.xmp_headroom is not None:
+        delta = abs(e.calculated_headroom - e.xmp_headroom)
+        e.headroom_matches_xmp = delta <= max(0.01, e.xmp_headroom * 0.01)
+        if not e.headroom_matches_xmp:
+            e.errors.append("MakerNote-derived headroom disagrees with HDRGainMapHeadroom XMP.")
+    elif e.calculated_headroom is not None:
+        e.warnings.append("XMP headroom is absent; MakerNote-derived headroom is available.")
+    if e.auxiliary_id is not None:
+        try:
+            aux = get_aux_image(e.auxiliary_id)
+            _ = aux.data
+            e.gainmap_width, e.gainmap_height = map(int, aux.size)
+            e.gainmap_mode = str(aux.mode)
+            e.auxiliary_decoded = e.gainmap_width > 0 and e.gainmap_height > 0
+            expected = ((int(image_size[0]) + 1) // 2, (int(image_size[1]) + 1) // 2)
+            e.dimensions_match_apple_layout = (e.gainmap_width, e.gainmap_height) == expected
+            if not e.dimensions_match_apple_layout:
+                e.warnings.append("Gain-map dimensions do not match Apple's expected half-width/half-height layout.")
+            e.monochrome_validated = e.gainmap_mode in {"L", "L;8", "L;16", "I;16", "I;16L", "I"}
+            if not e.monochrome_validated:
+                e.warnings.append("Gain map is not exposed as a single-channel mode; pixel equality will be checked at extraction.")
+        except Exception as exc:
+            e.errors.append(f"Apple gain-map auxiliary could not be decoded: {exc}")
+    e.metadata_validated = bool(
+        version_ok and e.maker_note_33 is not None and e.maker_note_48 is not None
+        and e.calculated_headroom is not None
+        and (e.xmp_headroom is None or e.headroom_matches_xmp)
+        and not e.errors
+    )
+    e.hdr_validated = bool(
+        e.metadata_validated and e.auxiliary_present and e.auxiliary_decoded
+        and e.dimensions_match_apple_layout and not e.errors
+    )
+    if not version_ok:
+        e.warnings.append("Apple HDRGainMapVersion is missing or invalid.")
+    if e.maker_note_33 is None or e.maker_note_48 is None:
+        e.warnings.append("Apple MakerNote fields 33 and 48 are required to validate source headroom.")
+    if e.hdr_validated:
+        e.warnings.append("Apple source gain-map evidence is internally consistent; Android translation remains unvalidated.")
+    return e
+
+
+def _jpeg_exif_payload(data: bytes | None) -> bytes:
+    if not data:
+        return b""
+    raw = bytes(data)
+    pos = raw.find(b"Exif\0\0")
+    return raw[pos:] if pos >= 0 else raw
+
+
+def _monochrome_or_equal_rgb(image: Any) -> bool:
+    bands = getattr(image, "getbands", lambda: ())()
+    if len(bands) == 1:
+        return True
+    if len(bands) not in (3, 4):
+        return False
+    try:
+        from PIL import ImageChops
+        channels = image.split()
+        return all(ImageChops.difference(channels[0], channels[i]).getbbox() is None for i in (1, 2))
+    except Exception:
+        return False
+
+
+def extract_apple_gainmap_assets(photo_path: str | Path, output_dir: str | Path) -> dict[str, Any]:
+    """Extract high-quality SDR base/gain-map JPEGs for a later libultrahdr API-4 step."""
+    try:
+        import pillow_heif
+    except ImportError as exc:
+        raise RuntimeError("Apple gain-map extraction requires pillow-heif") from exc
+    source, target = Path(photo_path), Path(output_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    heif = pillow_heif.open_heif(source, convert_hdr_to_8bit=False)
+    info = heif.info or {}
+    ids = (info.get("aux") or {}).get(APPLE_HDR_GAINMAP_AUX) or []
+    if not ids:
+        raise ValueError("No Apple HDR gain-map auxiliary image is present")
+    raw_fallback = source.read_bytes() if not info.get("xmp") else None
+    evidence = inspect_apple_gainmap(info, heif.size, heif.get_aux_image, raw_file_bytes=raw_fallback)
+    if not evidence.hdr_validated:
+        details = "; ".join(evidence.errors + evidence.warnings)
+        raise ValueError("Apple gain-map evidence failed validation: " + details)
+    primary = heif.to_pillow()
+    gain_source = heif.get_aux_image(ids[0]).to_pillow()
+    if not _monochrome_or_equal_rgb(gain_source):
+        raise ValueError("Decoded Apple gain map is not a verified single-channel luminance map")
+    gain = gain_source.convert("L") if len(gain_source.getbands()) > 1 else gain_source
+    if gain.size != (evidence.gainmap_width, evidence.gainmap_height):
+        raise ValueError("Gain-map pixel dimensions changed after validation")
+    base_path, gain_path = target / "apple_sdr_base.jpg", target / "apple_gainmap.jpg"
+    metadata_path = target / "apple_gainmap_metadata.json"
+    primary.convert("RGB").save(
+        base_path, "JPEG", quality=100, subsampling=0, optimize=False, progressive=False,
+        exif=_jpeg_exif_payload(info.get("exif")),
+        icc_profile=info.get("icc_profile") or None,
+    )
+    gain.save(gain_path, "JPEG", quality=100, subsampling=0, optimize=False, progressive=False)
+    metadata = {
+        "source_filename": source.name,
+        "source_size": list(heif.size),
+        "gainmap_size": [evidence.gainmap_width, evidence.gainmap_height],
+        "gainmap_mode": str(gain.mode),
+        "apple_hdr_gain_map_version": evidence.xmp_version,
+        "apple_hdr_gain_map_headroom": evidence.xmp_headroom,
+        "maker_note_33": evidence.maker_note_33,
+        "maker_note_48": evidence.maker_note_48,
+        "calculated_headroom": evidence.calculated_headroom,
+        "source_evidence_validated": evidence.hdr_validated,
+        "android_ultrahdr_translation_validated": False,
+    }
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return {"base_jpeg": str(base_path), "gainmap_jpeg": str(gain_path),
+            "metadata_json": str(metadata_path), "evidence": evidence.to_dict()}
