@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - beta/v1.5.0
     tags:
       - "v*.*.*"
   workflow_dispatch:
@@ -101,7 +102,7 @@ jobs:
         run: |
           Copy-Item README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
           New-Item -ItemType Directory -Force ".\release" | Out-Null
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v1.2.0" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.0-beta" } else { "v1.2.0" }
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
 
       - name: Upload workflow artifact
