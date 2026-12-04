@@ -15,4 +15,6 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python files
-        run: python -m py_compile live2motion.py live2motion_gui.py
+        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
