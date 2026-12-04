@@ -225,7 +225,7 @@ def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True)
                 ultrahdr_path,
             )
 
-            mp4_bytes = mov_to_mp4(mov, h264=False if not h264 else h264)
+            mp4_bytes = mov_to_mp4(mov, h264)
             mp4_path = scratch / "motion_video.mp4"
             mp4_path.write_bytes(mp4_bytes)
 

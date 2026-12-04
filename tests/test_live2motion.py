@@ -103,7 +103,7 @@ class ConverterSafetyTests(unittest.TestCase):
         )
         with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
              mock.patch.object(l2m, "mov_to_mp4") as remux:
-            with self.assertRaisesRegex(RuntimeError, "avoid losing HDR"):
+            with self.assertRaisesRegex(RuntimeError, "strict Google Motion Photo 1.0"):
                 l2m.convert(photo, mov, output, h264=False)
         remux.assert_not_called()
         self.assertFalse(output.exists())
@@ -175,7 +175,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
         )
         with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
              mock.patch.object(l2m, "mov_to_mp4") as remux:
-            with self.assertRaisesRegex(RuntimeError, "use --no-samsung"):
+            with self.assertRaisesRegex(RuntimeError, "--no-samsung"):
                 l2m.convert(
                     Path("IMG_HDR.HEIC"), Path("IMG_HDR.MOV"),
                     Path("out") / "IMG_HDRMP.jpg", h264=False, samsung=True
