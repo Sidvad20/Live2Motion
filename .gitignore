@@ -9,3 +9,5 @@ unpaired.txt
 .env
 .vscode/
 .idea/
+build/
+dist/

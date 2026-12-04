@@ -30,10 +30,18 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller==6.22.3
 
       - name: Check source syntax
-        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py
+        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py live2motion_apple_hdr.py live2motion_ultrahdr.py live2motion_motion_photo.py
 
       - name: Run workflow regression tests
         run: python -m unittest discover -s tests -v
+
+      - name: Build native Ultra HDR encoder bridge
+        shell: pwsh
+        run: |
+          cmake -S native/ultrahdr_bridge -B build/ultrahdr -A x64
+          cmake --build build/ultrahdr --config Release --target live2motion_ultrahdr_bridge --parallel 2
+          & ".\build\ultrahdr\Release\live2motion_ultrahdr_bridge.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "Native Ultra HDR bridge smoke test failed." }
 
       - name: Build portable GUI application
         run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
@@ -73,6 +81,17 @@ jobs:
           & $ffmpeg -version 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Encoding utf8
           & $ffmpeg -L 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt" -Encoding utf8
           & $ffmpeg -buildconf 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Append -Encoding utf8
+
+      - name: Add Ultra HDR upstream license notices
+        shell: pwsh
+        run: |
+          $uhdr = ".\build\ultrahdr\_deps\libultrahdr-src"
+          $licenseDir = ".\dist\Live2Motion\licenses\libultrahdr"
+          New-Item -ItemType Directory -Force $licenseDir | Out-Null
+          Copy-Item "$uhdr\LICENSE", "$uhdr\LICENSE-APACHE", "$uhdr\LICENSE-MIT" $licenseDir
+          New-Item -ItemType Directory -Force "$licenseDir\adobe-hdr-gain-map-license" | Out-Null
+          Copy-Item "$uhdr\adobe-hdr-gain-map-license\NOTICE" "$licenseDir\adobe-hdr-gain-map-license\"
+          if (-not (Test-Path "$licenseDir\LICENSE-APACHE")) { throw "Apache licence notice missing from Ultra HDR bundle." }
 
       - name: Add documentation and license notices
         shell: pwsh

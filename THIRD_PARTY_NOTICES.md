@@ -17,3 +17,14 @@ The Windows wheel used by this build includes the FFmpeg 9.0.2 executable source
 - GNU GPL version 3: https://www.gnu.org/licenses/gpl-3.0.html
 
 The FFmpeg executable's licence is separate from Live2Motion's MIT licence. Please consult the upstream source and licence pages before redistributing modified FFmpeg binaries.
+
+
+## Google libultrahdr native encoder
+
+The v1.5 Ultra HDR path uses Google's libultrahdr v1.5.1, built as a separate Windows x64 executable and invoked as a child process. The upstream project is distributed under both the MIT License and Apache License 2.0. The portable release includes the upstream LICENSE, LICENSE-MIT, and LICENSE-APACHE files in licenses/libultrahdr/.
+
+- Upstream project and pinned release: https://github.com/google/libultrahdr/tree/v1.5.1
+- Upstream licence files: https://github.com/google/libultrahdr/tree/v1.5.1
+- Adobe gain-map technology notice: https://github.com/google/libultrahdr/tree/v1.5.1/adobe-hdr-gain-map-license
+
+The upstream distribution also contains an Adobe gain-map technology notice. That notice is included with the bundled licence files. This notice is separate from Live2Motion's MIT licence.
