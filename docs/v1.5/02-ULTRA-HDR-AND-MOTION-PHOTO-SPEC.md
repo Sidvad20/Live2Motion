@@ -2,7 +2,7 @@
 
 **Goal:** automatically preserve genuine supported HDR sources as Ultra HDR Motion Photos, and safely create SDR Motion Photos for SDR-only or unsupported sources.
 
-**Status:** engineering specification; implementation is blocked on a working proof of concept and real-device validation.
+**Status:** Ultra HDR encoder and both strict/legacy-hybrid packaging POCs are implemented on `beta/v1.5.0`; real-device validation of dual-app hybrid playback is still in progress.
 
 ## 1. Format requirements confirmed by upstream specifications
 
@@ -126,17 +126,30 @@ Requirements:
 
 The exact JPEG/MPF/GContainer composition must be implemented from the official format specification and tested with independent parsers. This blueprint specifies semantics and order, not byte offsets or a substitute for the normative standard.
 
-## 7. Samsung compatibility profile
+## 7. Samsung and cross-vendor compatibility profiles
 
-The current v1.2 code appends a Samsung SEF directory/trailer after the embedded MP4. This is a separate proprietary compatibility behaviour from the strict Google Motion Photo 1.0 terminal-video layout.
+There are now two explicit HDR Motion Photo packaging profiles on the beta branch.
 
-Plan:
-- Keep a named Samsung compatibility profile separate from the standards-based Google/Android profile.
+### Strict Google Motion Photo 1.0
+- Camera MotionPhoto metadata plus a GContainer directory.
+- Ultra HDR directory order: Primary, GainMap, MotionPhoto.
+- The MP4 is terminal; no Samsung SEF bytes may follow it.
+- This profile is the standards-based output and remains the fallback when Samsung packaging is disabled.
+
+### Experimental Google legacy + Samsung SEF hybrid
+- Retains the Ultra HDR JPEG, MPF gain map and HDR XMP.
+- Adds Google legacy Camera:MicroVideo, MicroVideoVersion, MicroVideoOffset and presentation timestamp fields. The offset is measured from end-of-file back to the embedded MP4 start, including the Samsung footer bytes.
+- Adds Samsung Camera:MotionPhoto metadata, the MotionPhoto_Data SEF record and SEFH/SEFT directory trailer.
+- Uses an MV-prefixed filename while retaining the required MP suffix.
+- Omits GContainer:Directory because the strict Motion Photo 1.0 rule requires its MotionPhoto video item to be terminal; the Samsung SEF footer follows the MP4 in this hybrid profile.
+- This profile relies on Google Photos' legacy MicroVideo reader, not strict Motion Photo 1.0 parsing. It must not be labelled standards-compliant Motion Photo 1.0.
+
+### Compatibility gate
+- The first Samsung SEF + Ultra HDR sample was confirmed by the user to show motion in Samsung Gallery, but not Google Photos.
+- A new hybrid sample now adds the MV filename prefix and uses explicit Google legacy offset metadata alongside the Samsung SEF record.
+- The same exact file must be tested in Samsung Gallery and Google Photos on the target device before simultaneous compatibility is advertised.
+- Keep the strict Google profile and Samsung-specific profile independently selectable for diagnostics; do not silently claim universal app support.
 - Do not append SEF bytes after a terminal MotionPhoto item in the strict profile.
-- Test whether the selected Samsung Gallery versions recognise the standards-based Ultra HDR Motion Photo without SEF.
-- Test a Samsung-specific profile independently, including exact trailer layout and Ultra HDR gain map.
-- Only advertise simultaneous Samsung + Google compatibility if the same actual file passes both structural checks and device tests.
-- If separate output variants are required, explain that clearly and never silently create duplicate files.
 
 ## 8. Video preservation policy
 
