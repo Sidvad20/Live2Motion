@@ -7,8 +7,10 @@ from live2motion_motion_photo import (
     hybrid_motion_photo_filename,
     motion_photo_filename,
     verify_ultrahdr_hybrid_motion_photo,
+    verify_motion_photo,
     verify_ultrahdr_motion_photo,
     write_ultrahdr_hybrid_motion_photo,
+    write_sdr_motion_photo,
     write_ultrahdr_motion_photo,
 )
 
@@ -35,11 +37,34 @@ def fake_ultrahdr_jpeg():
     return b"\xff\xd8" + app1(xmp) + mpf + b"\xff\xda\x00\x02" + b"image-scan-data" * 150 + b"\xff\xd9"
 
 
+def fake_sdr_jpeg():
+    return b"\xff\xd8" + b"\xff\xda\x00\x02" + b"image-scan-data" * 150 + b"\xff\xd9"
+
+
 def fake_mp4():
     return struct.pack(">I", 24) + b"ftyp" + b"mp42" + b"\x00" * 8 + b"mdat" + b"\x00" * 12
 
 
 class MotionPhotoWriterTests(unittest.TestCase):
+    def test_builds_google_motion_photo_1_sdr_without_gainmap_or_legacy_offset(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image = root / "plain.jpg"
+            video = root / "clip.mp4"
+            output = root / "IMG_3431MP.jpg"
+            image.write_bytes(fake_sdr_jpeg())
+            video.write_bytes(fake_mp4())
+
+            result = write_sdr_motion_photo(image, video, output)
+
+            self.assertEqual(result["profile"], "google_motion_photo_1.0_sdr")
+            verified = verify_motion_photo(output.read_bytes())
+            self.assertEqual(verified["item_semantics"], ["Primary", "MotionPhoto"])
+            self.assertTrue(verified["video_terminal"])
+            self.assertNotIn(b"MicroVideoOffset", output.read_bytes())
+            self.assertNotIn(b"GainMap", output.read_bytes())
+            self.assertTrue(output.read_bytes().endswith(video.read_bytes()))
+
     def test_builds_google_motion_photo_1_with_terminal_video(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

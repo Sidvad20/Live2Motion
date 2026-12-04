@@ -9,6 +9,14 @@ import live2motion as l2m
 import live2motion_workflow as workflow
 
 
+def simple_sdr_jpeg():
+    return b"\xff\xd8" + b"\xff\xda\x00\x02" + b"sample-image-data" * 100 + b"\xff\xd9"
+
+
+def simple_mp4():
+    return b"\x00\x00\x00\x18ftypmp42" + b"M" * 24
+
+
 def motion_photo_bytes(samsung=True):
     jpeg = b"\xff\xd8" + b"J" * 1500 + b"\xff\xd9"
     mp4 = b"\x00\x00\x00\x18ftypmp42" + b"M" * 24
@@ -90,23 +98,66 @@ class ArchiveTests(unittest.TestCase):
 
 
 class ConverterSafetyTests(unittest.TestCase):
-    def test_unvalidated_hdr_candidate_is_not_flattened_to_sdr(self):
+    def test_unvalidated_hdr_candidate_falls_back_to_google_sdr_motion_photo(self):
         from types import SimpleNamespace
+        from live2motion_motion_photo import verify_motion_photo
 
-        photo = Path("IMG_HDR.HEIC")
-        mov = Path("IMG_HDR.MOV")
-        output = Path("out") / "IMG_HDR.jpg"
-        detected = SimpleNamespace(
-            hdr_candidate=True,
-            hdr_validated=False,
-            kind="APPLE_HDR_HEIC_GAINMAP_CANDIDATE",
-        )
-        with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
-             mock.patch.object(l2m, "mov_to_mp4") as remux:
-            with self.assertRaisesRegex(RuntimeError, "not fully validated"):
-                l2m.convert(photo, mov, output, h264=False)
-        remux.assert_not_called()
-        self.assertFalse(output.exists())
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            photo, mov = root / "IMG_HDR.HEIC", root / "IMG_HDR.MOV"
+            output = root / "Motion_Photos" / "IMG_HDRMP.jpg"
+            photo.write_bytes(b"source-heic-fixture")
+            mov.write_bytes(b"source-mov-fixture")
+            detected = SimpleNamespace(
+                hdr_candidate=True,
+                hdr_validated=False,
+                kind="APPLE_HDR_HEIC_GAINMAP_CANDIDATE",
+            )
+
+            with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
+                 mock.patch.object(l2m, "mov_to_mp4", return_value=simple_mp4()), \
+                 mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
+                result = l2m.convert(
+                    photo, mov, output, h264=False, samsung=False,
+                    return_details=True,
+                )
+
+            self.assertTrue(Path(result["output"]).is_file())
+            self.assertEqual(result["image_mode"], "SDR")
+            self.assertIn("could not be fully validated", result["hdr_warning"])
+            verified = verify_motion_photo(Path(result["output"]).read_bytes())
+            self.assertEqual(verified["item_semantics"], ["Primary", "MotionPhoto"])
+
+
+    def test_plain_sdr_live_photo_uses_google_motion_photo_by_default(self):
+        from types import SimpleNamespace
+        from live2motion_motion_photo import verify_motion_photo
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            photo, mov = root / "IMG_SDR.HEIC", root / "IMG_SDR.MOV"
+            output = root / "Motion_Photos" / "IMG_SDRMP.jpg"
+            photo.write_bytes(b"ordinary-heic-fixture")
+            mov.write_bytes(b"ordinary-mov-fixture")
+            detected = SimpleNamespace(
+                hdr_candidate=False,
+                hdr_validated=False,
+                kind="SDR_HEIC",
+            )
+            with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
+                 mock.patch.object(l2m, "mov_to_mp4", return_value=simple_mp4()), \
+                 mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
+                result = l2m.convert(
+                    photo, mov, output, h264=False, return_details=True
+                )
+
+            self.assertEqual(result["profile"], "google_motion_photo_1.0_sdr")
+            self.assertEqual(result["image_mode"], "SDR")
+            self.assertEqual(result["hdr_warning"], "")
+            self.assertEqual(
+                verify_motion_photo(Path(result["output"]).read_bytes())["item_semantics"],
+                ["Primary", "MotionPhoto"],
+            )
 
 
 class HdrConversionIntegrationTests(unittest.TestCase):
@@ -215,25 +266,37 @@ class HdrConversionIntegrationTests(unittest.TestCase):
             self.assertTrue(result.stem.endswith("MP"))
             writer.assert_called_once()
 
-    def test_unvalidated_hdr_candidate_is_not_flattened(self):
+    def test_validated_hdr_processing_failure_falls_back_to_sdr(self):
         from types import SimpleNamespace
+        from live2motion_motion_photo import verify_motion_photo
 
-        detected = SimpleNamespace(
-            hdr_candidate=True,
-            hdr_validated=False,
-            kind="APPLE_HDR_HEIC_GAINMAP_CANDIDATE",
-        )
-        with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
-             mock.patch.object(l2m, "mov_to_mp4") as remux:
-            with self.assertRaisesRegex(RuntimeError, "not fully validated"):
-                l2m.convert(
-                    Path("IMG_HDR.HEIC"), Path("IMG_HDR.MOV"),
-                    Path("out") / "IMG_HDRMP.jpg", h264=False, samsung=False
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            photo, mov = root / "IMG_HDR.HEIC", root / "IMG_HDR.MOV"
+            output = root / "IMG_HDRMP.jpg"
+            photo.write_bytes(b"source-heic-fixture")
+            mov.write_bytes(b"source-mov-fixture")
+            detected = SimpleNamespace(
+                hdr_candidate=True,
+                hdr_validated=True,
+                kind="APPLE_HDR_HEIC_GAINMAP_VALIDATED",
+            )
+            with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
+                 mock.patch.object(l2m, "mov_to_mp4", return_value=simple_mp4()), \
+                 mock.patch("live2motion_apple_hdr.reconstruct_apple_hdr_linear_rgba16f",
+                            side_effect=RuntimeError("simulated HDR decoder failure")), \
+                 mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
+                result = l2m.convert(
+                    photo, mov, output, h264=False, samsung=False,
+                    return_details=True,
                 )
-        remux.assert_not_called()
 
-
-
+            self.assertEqual(result["image_mode"], "SDR")
+            self.assertIn("converted as SDR instead", result["hdr_warning"])
+            self.assertEqual(
+                verify_motion_photo(output.read_bytes())["item_semantics"],
+                ["Primary", "MotionPhoto"],
+            )
 
 
 class WorkflowTests(unittest.TestCase):
@@ -269,7 +332,7 @@ class WorkflowTests(unittest.TestCase):
             motion = out / "Motion_Photos"
             motion.mkdir(parents=True)
             (motion / "MVIMG_IMG_1001MP.jpg").write_bytes(motion_photo_bytes())
-            argv = ["live2motion.py", str(root), "-o", str(out)]
+            argv = ["live2motion.py", str(root), "-o", str(out), "--samsung", "--archive-originals"]
             with mock.patch.object(sys, "argv", argv), mock.patch.object(l2m, "find_ffmpeg", return_value="ffmpeg"):
                 workflow.main()
             self.assertFalse(photo.exists())
@@ -292,7 +355,7 @@ class WorkflowTests(unittest.TestCase):
             record = workflow.record("pair", status="planned", message="Ready")
             workflow.write_reports(out, Path(td) / "source", [record])
             manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["app_version"], "1.2.0")
+            self.assertEqual(manifest["app_version"], "1.5.0-beta")
             self.assertTrue((out / "conversion_report.csv").is_file())
 
 

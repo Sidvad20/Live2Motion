@@ -17,17 +17,15 @@ import live2motion as converter
 
 
 def verify_file(path, samsung):
-    """Verify either legacy v1.2 output or standards-based Ultra HDR Motion Photo 1.0."""
+    """Verify the selected output profile with its matching structural validator."""
     data = path.read_bytes()
     if len(data) <= 1024:
         raise ValueError("output is unexpectedly small")
-    try:
-        converter.verify(data, samsung)
-        return
-    except (ValueError, struct.error):
-        # Motion Photo 1.0 deliberately omits the legacy MicroVideoOffset and SEF trailer.
-        from live2motion_motion_photo import verify_ultrahdr_motion_photo
-        verify_ultrahdr_motion_photo(data)
+    if samsung:
+        converter.verify(data, samsung=True)
+    else:
+        from live2motion_motion_photo import verify_motion_photo
+        verify_motion_photo(data)
 
 
 def looks_complete(path, samsung):
@@ -135,7 +133,7 @@ record = make_record
 def write_reports(out_root, source_root, records):
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "schema_version": 1, "app_version": "1.2.0",
+        "schema_version": 2, "app_version": "1.5.0-beta",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "source_root": str(source_root), "output_root": str(out_root), "records": records,
     }
@@ -143,7 +141,8 @@ def write_reports(out_root, source_root, records):
     temp_json.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     temp_json.replace(out_root / "conversion_manifest.json")
     fields = ["type", "photo", "video", "output", "status", "message", "archived_photo",
-              "archived_video", "photo_bytes", "video_bytes", "output_bytes"]
+              "archived_video", "photo_bytes", "video_bytes", "output_bytes",
+              "profile", "image_mode", "hdr_warning", "video_warning"]
     temp_csv = out_root / "conversion_report.csv.part"
     with temp_csv.open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
@@ -188,8 +187,13 @@ def main():
     parser.add_argument("--flat", action="store_true")
     parser.add_argument("--prefix", default="")
     parser.add_argument("--h264", action="store_true")
-    parser.add_argument("--no-samsung", action="store_true")
-    parser.add_argument("--keep-originals", action="store_true", help="do not archive original files")
+    compatibility = parser.add_mutually_exclusive_group()
+    compatibility.add_argument("--samsung", action="store_true", help="Use the experimental Samsung SEF compatibility profile.")
+    compatibility.add_argument("--no-samsung", action="store_false", dest="samsung", help=argparse.SUPPRESS)
+    parser.set_defaults(samsung=False, archive_originals=False)
+    archive = parser.add_mutually_exclusive_group()
+    archive.add_argument("--archive-originals", action="store_true", dest="archive_originals", help="archive originals only after verified conversion")
+    archive.add_argument("--keep-originals", action="store_false", dest="archive_originals", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="scan without converting or moving source files")
     parser.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -210,7 +214,7 @@ def main():
         parser.error("Give a folder, or a photo and its .MOV")
 
     motion_dir, archive_dir = out_root / "Motion_Photos", out_root / "Original_Pairs"
-    samsung = not args.no_samsung
+    samsung = args.samsung
     jobs = [(p, m, target, args.h264, samsung)
             for p, m, target in converter.out_names(
                 pairs, root, motion_dir, args.prefix, args.flat, samsung=samsung
@@ -246,7 +250,7 @@ def main():
             already += int(complete)
             ready += int(not complete)
             note = "Verified output exists." if complete else "Ready to convert."
-            if complete and not args.keep_originals:
+            if complete and args.archive_originals:
                 note += " Original pair would be archived."
             records.append(make_record("pair", photo, mov, output,
                                        "already_converted" if complete else "planned", note))
@@ -269,17 +273,33 @@ def main():
     processed = converted = already = failed = archived = archive_warnings = 0
     failures = []
 
-    def handle_success(photo, mov, output, existed=False):
+    def handle_success(photo, mov, output, existed=False, conversion_info=None):
         nonlocal archived, archive_warnings
+        conversion_info = conversion_info or {}
         photo_size = photo.stat().st_size if photo.exists() else ""
         video_size = mov.stat().st_size if mov.exists() else ""
-        status = "already_converted" if existed else "converted"
-        message = "Verified output already existed; conversion skipped." if existed else "Motion Photo created and verified."
-        extra = {}
-        if not args.keep_originals:
+        profile = conversion_info.get("profile", "")
+        image_mode = conversion_info.get("image_mode", "")
+        hdr_warning = conversion_info.get("hdr_warning", "")
+        video_warning = conversion_info.get("video_warning", "")
+        warning_text = " ".join(x for x in (hdr_warning, video_warning) if x)
+        status = "already_converted" if existed else ("converted_with_warning" if warning_text else "converted")
+        if existed:
+            message = "Verified output already existed; conversion skipped."
+        else:
+            message = f"Created and verified {profile or 'Motion Photo'}."
+            if warning_text:
+                message += " " + warning_text
+        extra = {
+            "profile": profile,
+            "image_mode": image_mode,
+            "hdr_warning": hdr_warning,
+            "video_warning": video_warning,
+        }
+        if args.archive_originals:
             try:
                 saved_photo, saved_mov, note = archive_original_pair(photo, mov, archive_dir, root)
-                extra = {"archived_photo": str(saved_photo), "archived_video": str(saved_mov)}
+                extra.update({"archived_photo": str(saved_photo), "archived_video": str(saved_mov)})
                 if note:
                     status, message = "archive_warning", note
                     archive_warnings += 1
@@ -291,9 +311,12 @@ def main():
                 message = f"Motion Photo is safe, but originals were left in source: {exc}"
                 archive_warnings += 1
                 failures.append(f"{photo} - {message}")
-        records.append(make_record("pair", photo, mov, output, status, message,
-                                   photo_bytes=photo_size, video_bytes=video_size, **extra))
+        records.append(make_record(
+            "pair", photo, mov, output, status, message,
+            photo_bytes=photo_size, video_bytes=video_size, **extra
+        ))
         persist()
+
 
     todo = []
     for photo, mov, output, h264, use_samsung in jobs:
@@ -308,7 +331,7 @@ def main():
 
     if todo:
         with ProcessPoolExecutor(max_workers=args.workers) as executor:
-            for job, (status, photo, error) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
+            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
                 mov, output, use_samsung = job[1], job[2], job[4]
                 if status == "OK":
                     try:
@@ -317,7 +340,7 @@ def main():
                         status, error = "FAIL", f"on-disk verification failed: {exc}"
                 if status == "OK":
                     converted += 1
-                    handle_success(photo, mov, output)
+                    handle_success(photo, mov, output, conversion_info=conversion_info)
                 else:
                     failed += 1
                     failures.append(f"{photo} - {error}")

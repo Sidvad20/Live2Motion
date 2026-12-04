@@ -33,20 +33,57 @@ def find_ffmpeg():
     return None
 
 
-def to_jpeg_bytes(path: Path) -> bytes:
-    if path.suffix.lower() in (".jpg", ".jpeg"):
-        return path.read_bytes()
+def to_jpeg_bytes(path: Path, *, force_reencode: bool = False) -> bytes:
+    """Return a decodable SDR JPEG rendition of a supported still image.
+
+    force_reencode strips stale MPF/gain-map payloads when an HDR source must
+    safely fall back to its SDR base rendition.
+    """
+    from PIL import Image
+    source = Path(path)
+    is_jpeg = source.suffix.lower() in (".jpg", ".jpeg")
+    raw = source.read_bytes() if is_jpeg else None
+
+    if is_jpeg and raw is not None and b"MPF\x00" in raw:
+        force_reencode = True
+    if is_jpeg and not force_reencode:
+        if raw is None or not raw.startswith(b"\xff\xd8") or b"\xff\xd9" not in raw:
+            raise RuntimeError("Source JPEG is incomplete or corrupt.")
+        try:
+            with Image.open(source) as image:
+                image.load()
+        except Exception as exc:
+            raise RuntimeError(f"Source JPEG could not be decoded: {exc}") from exc
+        eoi = raw.rfind(b"\xff\xd9")
+        if eoi < 0:
+            raise RuntimeError("Source JPEG has no end-of-image marker.")
+        return raw[:eoi + 2]
+
     try:
-        from PIL import Image
-        import pillow_heif
-        pillow_heif.register_heif_opener()
-    except ImportError:
-        raise RuntimeError("HEIC support needs: pip install pillow pillow-heif")
-    img = Image.open(path)
-    exif = img.info.get("exif")
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, "JPEG", quality=95, exif=exif or b"")
-    return buf.getvalue()
+        if not is_jpeg:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        with Image.open(source) as image:
+            image.load()
+            exif = image.info.get("exif", b"")
+            icc = image.info.get("icc_profile")
+            rgb = image.convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(
+                buf, "JPEG", quality=95, subsampling=0,
+                optimize=False, progressive=False,
+                exif=exif or b"",
+                icc_profile=icc or None,
+            )
+            encoded = buf.getvalue()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not decode a safe SDR rendition from '{source.name}': {exc}"
+        ) from exc
+
+    if len(encoded) < 4 or not encoded.startswith(b"\xff\xd8") or not encoded.endswith(b"\xff\xd9"):
+        raise RuntimeError("The decoded SDR rendition did not produce a complete JPEG.")
+    return encoded
 
 
 def mov_to_mp4(mov: Path, h264: bool) -> bytes:
@@ -164,117 +201,173 @@ def capture_time(photo: Path, jpeg: bytes) -> float:
 
 
 # ----------------------------------------------------------------------------- convert
-def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True) -> Path:
-    """Convert one Live Photo pair to an SDR or experimental Ultra HDR Motion Photo."""
+def convert(
+    photo: Path,
+    mov: Path,
+    out: Path,
+    h264: bool,
+    samsung: bool = False,
+    *,
+    return_details: bool = False,
+):
+    """Convert a Live Photo to Google Motion Photo 1.0, preserving valid HDR when possible."""
     from live2motion_hdr import probe_image
 
+    photo, mov, out = Path(photo), Path(mov), Path(out)
     image_probe = probe_image(photo)
-    if image_probe.hdr_candidate:
-        if not image_probe.hdr_validated:
-            raise RuntimeError(
-                f"Possible HDR source detected ({image_probe.kind}), but Apple gain-map "
-                "metadata is not fully validated. Conversion stopped; originals were left untouched."
-            )
-        if image_probe.kind != "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
-            raise RuntimeError(
-                f"HDR source type '{image_probe.kind}' is not yet supported by the Apple HEIC "
-                "gain-map pipeline. Conversion stopped without writing output."
-            )
-        # HDR video must never be silently transcoded to 8-bit SDR by the optional H.264 path.
-        if h264:
-            from live2motion_hdr import probe_video
-            video_probe = probe_video(mov)
-            if video_probe.hdr_signalled or video_probe.possible_hdr:
-                raise RuntimeError(
-                    "The source MOV may contain HDR video metadata. H.264 re-encoding is "
-                    "disabled for this pair to avoid silently losing HDR video information."
-                )
-            if video_probe.status in {"UNPROBED_NO_FFPROBE", "PROBE_FAILED"}:
-                raise RuntimeError(
-                    "Video HDR status could not be determined. Install ffprobe or disable "
-                    "the H.264 re-encode option so the video can be stream-copied."
-                )
+    hdr_warning = ""
+    video_warning = ""
+    image_mode = "SDR"
+    profile = "google_motion_photo_1.0_sdr"
 
-        from live2motion_apple_hdr import reconstruct_apple_hdr_linear_rgba16f
-        from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
-        from live2motion_motion_photo import (
-            hybrid_motion_photo_filename,
-            motion_photo_filename,
-            write_ultrahdr_hybrid_motion_photo,
-            write_ultrahdr_motion_photo,
+    if image_probe.hdr_candidate and not image_probe.hdr_validated:
+        hdr_warning = (
+            f"HDR data was detected but could not be fully validated ({image_probe.kind}); "
+            "converted using the source's decodable SDR rendition instead."
+        )
+    elif image_probe.hdr_candidate and image_probe.kind != "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
+        hdr_warning = (
+            f"HDR source type '{image_probe.kind}' is not supported by the current HDR preservation path; "
+            "converted using its SDR rendition instead."
         )
 
-        final_out = out
-        if samsung:
-            desired_name = hybrid_motion_photo_filename(final_out.stem)
-        else:
-            desired_name = motion_photo_filename(final_out.stem)
-        if final_out.name != desired_name:
-            final_out = final_out.with_name(desired_name)
-        final_out.parent.mkdir(parents=True, exist_ok=True)
-
-        # All intermediate HDR assets remain in a private per-job scratch directory.
-        # The source HEIC and MOV are only read, never modified.
-        with tempfile.TemporaryDirectory(prefix=".live2motion-hdr-", dir=str(final_out.parent)) as td:
-            scratch = Path(td)
-            reconstruction = reconstruct_apple_hdr_linear_rgba16f(photo, scratch / "reconstruction")
-            ultrahdr_path = scratch / "primary_ultrahdr.jpg"
-            encode_ultrahdr_from_reconstruction(
-                reconstruction["base_jpeg"],
-                reconstruction["hdr_rgba16f"],
-                reconstruction["metadata_json"],
-                ultrahdr_path,
+    # Never force a potentially HDR or unprobed video into 8-bit H.264.
+    effective_h264 = bool(h264)
+    if effective_h264:
+        from live2motion_hdr import probe_video
+        video_probe = probe_video(mov)
+        if (
+            video_probe.hdr_signalled
+            or video_probe.possible_hdr
+            or video_probe.status != "NO_HDR_SIGNAL_DETECTED"
+        ):
+            effective_h264 = False
+            video_warning = (
+                "H.264 re-encoding was skipped because video HDR status was not conclusively SDR; "
+                "the original video stream was preserved instead."
             )
 
-            mp4_bytes = mov_to_mp4(mov, h264)
-            mp4_path = scratch / "motion_video.mp4"
-            mp4_path.write_bytes(mp4_bytes)
-
-            if samsung:
-                write_ultrahdr_hybrid_motion_photo(
-                    ultrahdr_path,
-                    mp4_path,
-                    final_out,
-                    presentation_timestamp_us=-1,
-                )
-            else:
-                write_ultrahdr_motion_photo(
-                    ultrahdr_path,
-                    mp4_path,
-                    final_out,
-                    presentation_timestamp_us=-1,
-                )
-            base_bytes = Path(reconstruction["base_jpeg"]).read_bytes()
-            timestamp = capture_time(photo, base_bytes)
-            os.utime(final_out, (timestamp, timestamp))
-        return final_out
-
-    mp4 = mov_to_mp4(mov, h264)
-    base = to_jpeg_bytes(photo)
-    tail = samsung_trailer(mp4) if samsung else mp4
-    # Google's legacy offset counts from end-of-file back to the start of the MP4;
-    # only bytes AFTER the MP4 (the Samsung directory) are 'padding'.
-    after = (len(tail) - len(mp4) - (4 + 4 + len(SEF_NAME))) if samsung else 0
-    data = insert_xmp(base, build_xmp(len(mp4), padding=after)) + tail
-    verify(data, samsung)
+    mp4_bytes = mov_to_mp4(mov, effective_h264)
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".part")
-    tmp.write_bytes(data)
-    timestamp = capture_time(photo, base)
-    os.utime(tmp, (timestamp, timestamp))
-    tmp.replace(out)
-    return out
+    if out.exists():
+        raise FileExistsError(f"Refusing to overwrite existing Motion Photo: {out}")
+
+    with tempfile.TemporaryDirectory(prefix=".live2motion-", dir=str(out.parent)) as td:
+        scratch = Path(td)
+        mp4_path = scratch / "motion_video.mp4"
+        mp4_path.write_bytes(mp4_bytes)
+
+        hdr_succeeded = False
+        if image_probe.hdr_candidate and image_probe.hdr_validated and image_probe.kind == "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
+            try:
+                from live2motion_apple_hdr import reconstruct_apple_hdr_linear_rgba16f
+                from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
+                from live2motion_motion_photo import (
+                    hybrid_motion_photo_filename,
+                    motion_photo_filename,
+                    write_ultrahdr_hybrid_motion_photo,
+                    write_ultrahdr_motion_photo,
+                )
+
+                expected_name = (
+                    hybrid_motion_photo_filename(out.stem)
+                    if samsung else motion_photo_filename(out.stem)
+                )
+                if out.name != expected_name:
+                    out = out.with_name(expected_name)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                if out.exists():
+                    raise FileExistsError(f"Refusing to overwrite existing Motion Photo: {out}")
+
+                reconstruction = reconstruct_apple_hdr_linear_rgba16f(
+                    photo, scratch / "reconstruction"
+                )
+                ultrahdr_path = scratch / "primary_ultrahdr.jpg"
+                encode_ultrahdr_from_reconstruction(
+                    reconstruction["base_jpeg"],
+                    reconstruction["hdr_rgba16f"],
+                    reconstruction["metadata_json"],
+                    ultrahdr_path,
+                )
+
+                if samsung:
+                    write_ultrahdr_hybrid_motion_photo(
+                        ultrahdr_path, mp4_path, out, presentation_timestamp_us=-1
+                    )
+                    profile = "experimental_samsung_sef_google_legacy_ultrahdr"
+                else:
+                    write_ultrahdr_motion_photo(
+                        ultrahdr_path, mp4_path, out, presentation_timestamp_us=-1
+                    )
+                    profile = "google_motion_photo_1.0_ultrahdr"
+
+                base_bytes = Path(reconstruction["base_jpeg"]).read_bytes()
+                os.utime(out, (capture_time(photo, base_bytes),) * 2)
+                image_mode = "ULTRA_HDR"
+                hdr_succeeded = True
+            except Exception as exc:
+                if out.exists():
+                    raise RuntimeError(
+                        f"HDR processing stopped after an output file appeared; it was left untouched for inspection: {exc}"
+                    ) from exc
+                hdr_warning = (
+                    "HDR preservation was attempted but could not be completed; "
+                    f"converted as SDR instead. Reason: {exc}"
+                )
+
+        if not hdr_succeeded:
+            base = to_jpeg_bytes(photo, force_reencode=bool(image_probe.hdr_candidate))
+            if samsung:
+                # Explicit opt-in compatibility profile for Samsung Gallery.
+                tail = samsung_trailer(mp4_bytes)
+                after = len(tail) - len(mp4_bytes) - (4 + 4 + len(SEF_NAME))
+                data = insert_xmp(base, build_xmp(len(mp4_bytes), padding=after)) + tail
+                verify(data, samsung=True)
+                temporary = out.with_name(out.name + ".part")
+                if temporary.exists():
+                    raise FileExistsError(f"Refusing to overwrite temporary file: {temporary}")
+                try:
+                    with temporary.open("xb") as stream:
+                        stream.write(data)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    verify(temporary.read_bytes(), samsung=True)
+                    temporary.replace(out)
+                except Exception:
+                    temporary.unlink(missing_ok=True)
+                    raise
+                profile = "experimental_samsung_sef_google_legacy_sdr"
+            else:
+                from live2motion_motion_photo import write_sdr_motion_photo
+                write_sdr_motion_photo(
+                    base, mp4_path, out, presentation_timestamp_us=-1
+                )
+                profile = "google_motion_photo_1.0_sdr"
+
+            os.utime(out, (capture_time(photo, base),) * 2)
+            image_mode = "SDR"
+
+    details = {
+        "output": str(out),
+        "profile": profile,
+        "image_mode": image_mode,
+        "hdr_warning": hdr_warning,
+        "video_warning": video_warning,
+    }
+    return details if return_details else out
+
 
 def _job(args):
     photo, mov, out, h264, samsung = args
     try:
-        convert(photo, mov, out, h264, samsung)
-        return "OK", photo, ""
+        details = convert(
+            photo, mov, out, h264, samsung, return_details=True
+        )
+        return "OK", photo, "", details
     except Exception as e:
-        return "FAIL", photo, str(e)
+        return "FAIL", photo, str(e), {}
 
 
-# ----------------------------------------------------------------------------- discovery
 def scan(folder: Path, exclude: Path):
     """Return (pairs, unpaired_photos, unpaired_movs). Skips macOS '._' files and the output folder."""
     photos, movs = {}, {}

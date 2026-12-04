@@ -24,17 +24,22 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Live2Motion")
-        self.geometry("1300x880")
-        self.minsize(1080, 740)
+        self.geometry("1040x720")
+        self.minsize(880, 620)
         self.configure(bg="#000000")
         self.palette = {"bg": "#000000", "card": "#111111", "white": "#1A1A1A", "ink": "#F4F0E8", "muted": "#A9A29A", "accent": "#C5A46D", "mint": "#E8D7B5", "line": "#35302A", "soft": "#222222", "warning": "#D9A85F"}
         s = self._load()
+        if int(s.get("settings_version", 0) or 0) < 2:
+            # The new beta protects source media and prioritises Google compatibility.
+            s["samsung"] = False
+            s["archive_originals"] = False
+            s["settings_version"] = 2
         self.input_path = tk.StringVar(value=s.get("input", ""))
         self.output_path = tk.StringVar(value=s.get("output", str(Path.home() / "motion_photos")))
         self.h264 = tk.BooleanVar(value=s.get("h264", False))
-        self.samsung = tk.BooleanVar(value=s.get("samsung", True))
+        self.samsung = tk.BooleanVar(value=s.get("samsung", False))
         self.keep_structure = tk.BooleanVar(value=s.get("keep_structure", True))
-        self.archive_originals = tk.BooleanVar(value=s.get("archive_originals", True))
+        self.archive_originals = tk.BooleanVar(value=s.get("archive_originals", False))
         self.dry_run = tk.BooleanVar(value=s.get("dry_run", False))
         self.workers = tk.StringVar(value=str(s.get("workers", min(8, os.cpu_count() or 4))))
         self.proc = None
@@ -46,7 +51,7 @@ class App(tk.Tk):
         self.queue_detail = None
         self.queue_rows = {}
         self.log_lines = []
-        self.current_page = "Overview"
+        self.current_page = "Convert"
         self.current_run_dry_run = False
         self._refresh_report()
         self._build()
@@ -63,6 +68,7 @@ class App(tk.Tk):
     def _save(self):
         try:
             SETTINGS.write_text(json.dumps({
+                "settings_version": 2,
                 "input": self.input_path.get(), "output": self.output_path.get(),
                 "h264": self.h264.get(), "samsung": self.samsung.get(),
                 "keep_structure": self.keep_structure.get(),
@@ -80,74 +86,118 @@ class App(tk.Tk):
         shell.grid_rowconfigure(0, weight=1)
         shell.grid_columnconfigure(1, weight=1)
 
-        sidebar = tk.Frame(shell, bg=c["card"], width=226, highlightthickness=1, highlightbackground=c["line"])
+        sidebar = tk.Frame(shell, bg=c["card"], width=184,
+                           highlightthickness=1, highlightbackground=c["line"])
         sidebar.grid(row=0, column=0, sticky="nsw")
         sidebar.grid_propagate(False)
-        brand = tk.Frame(sidebar, bg=c["card"], padx=22, pady=24)
+        brand = tk.Frame(sidebar, bg=c["card"], padx=18, pady=22)
         brand.pack(fill="x")
-        tk.Label(brand, text="◈  LIVE2MOTION", bg=c["card"], fg=c["accent"], font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        tk.Label(brand, text="Your memories, in motion.", bg=c["card"], fg=c["muted"], font=("Segoe UI", 9)).pack(anchor="w", pady=(7, 0))
-        tk.Label(sidebar, text="WORKSPACE", bg=c["card"], fg=c["muted"], font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=20, pady=(22, 9))
+        tk.Label(
+            brand, text="◈  LIVE2MOTION", bg=c["card"], fg=c["accent"],
+            font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            brand, text="Live Photos to Motion Photos", bg=c["card"], fg=c["muted"],
+            font=("Segoe UI", 8)
+        ).pack(anchor="w", pady=(6, 0))
+
         self.pages = {}
         self.nav_buttons = {}
-        for page in ("Overview", "Convert", "Queue", "History", "Diagnostics", "Settings"):
-            button = tk.Button(sidebar, text="  " + page, anchor="w", command=lambda p=page: self.show_page(p),
-                               bg=c["card"], fg=c["muted"], activebackground=c["soft"], activeforeground=c["ink"],
-                               relief="flat", bd=0, padx=17, pady=12, cursor="hand2", font=("Segoe UI", 10, "bold"))
-            button.pack(fill="x", padx=10, pady=2)
-            self.nav_buttons[page] = button
-        footer = tk.Frame(sidebar, bg=c["card"], padx=20, pady=20)
+        for key, label in (("Convert", "Convert"), ("Queue", "Activity")):
+            button = tk.Button(
+                sidebar, text=label, anchor="w",
+                command=lambda p=key: self.show_page(p),
+                bg=c["card"], fg=c["muted"],
+                activebackground=c["soft"], activeforeground=c["ink"],
+                relief="flat", bd=0, padx=18, pady=12, cursor="hand2",
+                font=("Segoe UI", 10, "bold"),
+            )
+            button.pack(fill="x", padx=9, pady=3)
+            self.nav_buttons[key] = button
+
+        footer = tk.Frame(sidebar, bg=c["card"], padx=18, pady=18)
         footer.pack(side="bottom", fill="x")
-        tk.Frame(footer, bg=c["line"], height=1).pack(fill="x", pady=(0, 12))
-        tk.Label(footer, text="v1.5.0  ·  BETA", bg=c["card"], fg=c["accent"], font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        tk.Label(footer, text="LOCAL PROCESSING", bg=c["card"], fg=c["muted"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(5, 0))
+        tk.Frame(footer, bg=c["line"], height=1).pack(fill="x", pady=(0, 11))
+        tk.Label(
+            footer, text="v1.5.0  ·  BETA", bg=c["card"], fg=c["accent"],
+            font=("Segoe UI", 8, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            footer, text="LOCAL PROCESSING", bg=c["card"], fg=c["muted"],
+            font=("Segoe UI", 8, "bold")
+        ).pack(anchor="w", pady=(5, 0))
 
         main = tk.Frame(shell, bg=c["bg"])
         main.grid(row=0, column=1, sticky="nsew")
         main.grid_rowconfigure(1, weight=1)
         main.grid_columnconfigure(0, weight=1)
-        header = tk.Frame(main, bg="#0B0B0B", padx=28, pady=18, highlightthickness=1, highlightbackground=c["line"])
+        header = tk.Frame(
+            main, bg="#0B0B0B", padx=24, pady=15,
+            highlightthickness=1, highlightbackground=c["line"]
+        )
         header.grid(row=0, column=0, sticky="ew")
         header.grid_columnconfigure(0, weight=1)
-        self.page_heading = tk.Label(header, text="Overview", bg="#0B0B0B", fg=c["ink"], font=("Segoe UI", 16, "bold"))
+        self.page_heading = tk.Label(
+            header, text="Convert", bg="#0B0B0B", fg=c["ink"],
+            font=("Segoe UI", 15, "bold")
+        )
         self.page_heading.grid(row=0, column=0, sticky="w")
-        self.top_status = tk.Label(header, text="●  READY", bg="#0B0B0B", fg="#75B895", font=("Segoe UI", 9, "bold"))
+        self.top_status = tk.Label(
+            header, text="●  READY", bg="#0B0B0B", fg="#75B895",
+            font=("Segoe UI", 8, "bold")
+        )
         self.top_status.grid(row=0, column=1, sticky="e")
 
-        self.page_host = tk.Frame(main, bg=c["bg"], padx=28, pady=18)
+        self.page_host = tk.Frame(main, bg=c["bg"], padx=24, pady=18)
         self.page_host.grid(row=1, column=0, sticky="nsew")
         self.page_host.grid_rowconfigure(0, weight=1)
         self.page_host.grid_columnconfigure(0, weight=1)
-        for page in ("Overview", "Convert", "Queue", "History", "Diagnostics", "Settings"):
-            frame = tk.Frame(self.page_host, bg=c["bg"])
-            self.pages[page] = frame
-        self._page_overview()
-        self._page_convert()
-        self._page_queue()
-        self._page_history()
-        self._page_diagnostics()
-        self._page_settings()
-
-        statusbar = tk.Frame(main, bg=c["card"], padx=22, pady=10, highlightthickness=1, highlightbackground=c["line"])
-        statusbar.grid(row=2, column=0, sticky="ew")
-        statusbar.grid_columnconfigure(0, weight=1)
-        self.status = tk.StringVar(value="Ready · Choose a source folder to begin.")
-        tk.Label(statusbar, textvariable=self.status, bg=c["card"], fg=c["muted"], font=("Segoe UI", 9), anchor="w").grid(row=0, column=0, sticky="w")
-        tk.Label(statusbar, text="LOCAL PROCESSING  ·  NO CLOUD UPLOADS", bg=c["card"], fg=c["muted"], font=("Segoe UI", 8, "bold")).grid(row=0, column=1, sticky="e")
-        self.show_page("Overview")
+        for page in ("Convert", "Queue"):
+            self.pages[page] = tk.Frame(self.page_host, bg=c["bg"])
 
         style = ttk.Style(self)
         try:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("Glass.Horizontal.TProgressbar", troughcolor=c["soft"], background=c["accent"],
-                        bordercolor=c["soft"], lightcolor=c["accent"], darkcolor=c["accent"], thickness=9)
-        style.configure("L2M.Treeview", background=c["card"], fieldbackground=c["card"], foreground=c["ink"],
-                        borderwidth=0, rowheight=34, font=("Segoe UI", 9))
-        style.configure("L2M.Treeview.Heading", background=c["soft"], foreground=c["accent"], relief="flat",
-                        font=("Segoe UI", 9, "bold"))
-        style.map("L2M.Treeview", background=[("selected", "#40372B")], foreground=[("selected", c["ink"])])
+        style.configure(
+            "Glass.Horizontal.TProgressbar", troughcolor=c["soft"],
+            background=c["accent"], bordercolor=c["soft"],
+            lightcolor=c["accent"], darkcolor=c["accent"], thickness=8
+        )
+        style.configure(
+            "L2M.Treeview", background=c["card"], fieldbackground=c["card"],
+            foreground=c["ink"], borderwidth=0, rowheight=31,
+            font=("Segoe UI", 9)
+        )
+        style.configure(
+            "L2M.Treeview.Heading", background=c["soft"], foreground=c["accent"],
+            relief="flat", font=("Segoe UI", 9, "bold")
+        )
+        style.map(
+            "L2M.Treeview", background=[("selected", "#40372B")],
+            foreground=[("selected", c["ink"])]
+        )
+
+        self._page_convert()
+        self._page_queue()
+
+        statusbar = tk.Frame(
+            main, bg=c["card"], padx=18, pady=9,
+            highlightthickness=1, highlightbackground=c["line"]
+        )
+        statusbar.grid(row=2, column=0, sticky="ew")
+        statusbar.grid_columnconfigure(0, weight=1)
+        tk.Label(
+            statusbar, textvariable=self.status, bg=c["card"], fg=c["muted"],
+            font=("Segoe UI", 8), anchor="w"
+        ).grid(row=0, column=0, sticky="w")
+        tk.Label(
+            statusbar, text="NO CLOUD UPLOADS", bg=c["card"], fg=c["muted"],
+            font=("Segoe UI", 8, "bold")
+        ).grid(row=0, column=1, sticky="e")
+        self.show_page("Convert")
+
 
     def _page_overview(self):
         c = self.palette
@@ -214,42 +264,59 @@ class App(tk.Tk):
         c = self.palette
         page = self.pages["Convert"]
         page.pack(fill="both", expand=True)
-        tk.Label(page, text="Conversion setup", bg=c["bg"], fg=c["ink"], font=("Segoe UI", 22, "bold")).pack(anchor="w")
-        tk.Label(page, text="Choose folders and review preferences before starting.", bg=c["bg"], fg=c["muted"],
-                 font=("Segoe UI", 10)).pack(anchor="w", pady=(4, 15))
-        paths = self._card(page, "01  ·  FOLDERS", "Source and output")
-        self._folder_row(paths, "SOURCE", self.input_path, self.pick_input)
-        self._folder_row(paths, "OUTPUT", self.output_path, self.pick_output)
 
-        options = self._card(page, "02  ·  PREFERENCES", "Tune the conversion")
-        for label, variable, hint in (
-            ("Samsung Gallery compatibility", self.samsung, "Use the existing Samsung compatibility mode."),
-            ("Keep source sub-folder structure", self.keep_structure, "Mirror the source directory layout."),
-            ("Archive originals after verified conversion", self.archive_originals, "Original pairs are archived by the existing workflow."),
-            ("Re-encode video to H.264", self.h264, "Use only when a target device cannot play the original clip."),
-            ("Dry run", self.dry_run, "Scan and report without converting or moving source files."),
+        tk.Label(
+            page, text="Convert iPhone Live Photos", bg=c["bg"], fg=c["ink"],
+            font=("Segoe UI", 22, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            page, text="Create Google Photos Motion Photos. HDR is preserved when supported; otherwise use SDR.",
+            bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9)
+        ).pack(anchor="w", pady=(5, 16))
+
+        folders = self._card(page, "FOLDERS", "Choose your media folders")
+        self._folder_row(folders, "SOURCE", self.input_path, self.pick_input)
+        self._folder_row(folders, "OUTPUT", self.output_path, self.pick_output)
+
+        target = self._card(page, "OUTPUT FORMAT", "Google Photos · Motion Photo 1.0")
+        tk.Label(
+            target,
+            text="Automatic mode  ·  Valid iPhone HDR → Ultra HDR Motion Photo\n"
+                 "Decodable SDR fallback → standard SDR Motion Photo",
+            bg=c["card"], fg=c["ink"], font=("Segoe UI", 10),
+            justify="left", anchor="w"
+        ).pack(fill="x")
+        tk.Label(
+            target,
+            text="Original files are kept unless you explicitly enable archiving below.",
+            bg=c["card"], fg=c["muted"], font=("Segoe UI", 8)
+        ).pack(anchor="w", pady=(8, 0))
+
+        options = self._card(page, "OPTIONAL", "Safety and compatibility")
+        for label, variable in (
+            ("Samsung Gallery SEF profile (experimental; replaces Google-standard output)", self.samsung),
+            ("Archive originals after verified conversion", self.archive_originals),
+            ("Scan only — do not convert", self.dry_run),
         ):
-            row = tk.Frame(options, bg=c["card"])
-            row.pack(fill="x", pady=4)
-            tk.Checkbutton(row, text=label, variable=variable, bg=c["card"], fg=c["ink"],
-                           activebackground=c["card"], activeforeground=c["gold_soft"] if "gold_soft" in c else c["mint"],
-                           selectcolor=c["soft"], font=("Segoe UI", 10), relief="flat",
-                           highlightthickness=0).pack(anchor="w")
-            tk.Label(row, text=hint, bg=c["card"], fg=c["muted"], font=("Segoe UI", 8)).pack(anchor="w", padx=(25, 0))
-        row = tk.Frame(options, bg=c["card"])
-        row.pack(fill="x", pady=(12, 0))
-        tk.Label(row, text="PARALLEL WORKERS", bg=c["card"], fg=c["muted"], font=("Segoe UI", 9, "bold")).pack(side="left")
-        tk.Spinbox(row, from_=1, to=16, width=5, textvariable=self.workers, relief="flat",
-                   bg=c["white"], fg=c["ink"], buttonbackground=c["soft"], font=("Segoe UI", 10)).pack(side="left", padx=10, ipady=4)
+            tk.Checkbutton(
+                options, text=label, variable=variable,
+                bg=c["card"], fg=c["ink"], activebackground=c["card"],
+                activeforeground=c["mint"], selectcolor=c["soft"],
+                font=("Segoe UI", 9), relief="flat", highlightthickness=0
+            ).pack(anchor="w", pady=3)
+
         actions = tk.Frame(page, bg=c["bg"])
-        actions.pack(fill="x", pady=(12, 0))
+        actions.pack(fill="x", pady=(9, 0))
         self.run_btn = self._button(actions, "Start conversion", self.start)
         self.run_btn.pack(side="left")
-        self.cancel_btn = self._button(actions, "Cancel", self.cancel, secondary=True, state="disabled")
-        self.cancel_btn.pack(side="left", padx=9)
-        self._button(actions, "Open output", self.open_output, secondary=True).pack(side="right")
-        tk.Label(page, text="The current v1.2 conversion worker remains active in this UI-first beta step.",
-                 bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9)).pack(anchor="w", pady=(12, 0))
+        self.cancel_btn = self._button(
+            actions, "Cancel", self.cancel, secondary=True, state="disabled"
+        )
+        self.cancel_btn.pack(side="left", padx=8)
+        self._button(
+            actions, "Open output", self.open_output, secondary=True
+        ).pack(side="right")
+
 
     def _page_queue(self):
         c = self.palette
@@ -289,6 +356,7 @@ class App(tk.Tk):
         self.queue_table.tag_configure("issue", foreground="#D97878")
         self.queue_table.tag_configure("unmatched", foreground="#D9A85F")
         self.queue_table.tag_configure("planned", foreground="#8EA9C2")
+        self.queue_table.tag_configure("warning", foreground="#D9A85F")
         self.queue_table.bind("<<TreeviewSelect>>", self._queue_selection)
         self.queue_detail = tk.Label(results, text="Run a scan to load the saved conversion report.",
                                      bg=c["card"], fg=c["muted"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=900)
@@ -389,7 +457,7 @@ class App(tk.Tk):
 
     def show_page(self, page):
         self.current_page = page
-        self.page_heading.configure(text=page)
+        self.page_heading.configure(text="Activity" if page == "Queue" else page)
         for key,button in self.nav_buttons.items():
             active=key==page
             button.configure(bg=self.palette["soft"] if active else self.palette["card"],
@@ -428,7 +496,7 @@ class App(tk.Tk):
     def _report_counts(self):
         pairs=[r for r in self.report_records if r.get("type")=="pair"]
         planned=sum(r.get("status")=="planned" for r in pairs)
-        complete=sum(r.get("status") in ("converted","already_converted") for r in pairs)
+        complete=sum(r.get("status") in ("converted","converted_with_warning","already_converted") for r in pairs)
         issues=sum(r.get("status") in ("failed","archive_failed","archive_warning","unmatched") or r.get("type") in ("unmatched_photo","unmatched_video") for r in self.report_records)
         return {"pairs":len(pairs),"planned":planned,"complete":complete,"issues":issues}
 
@@ -443,13 +511,13 @@ class App(tk.Tk):
             kind=r.get("type","")
             unmatched=kind in ("unmatched_photo","unmatched_video")
             if flt=="Ready" and status!="planned": continue
-            if flt=="Complete" and status not in ("converted","already_converted"): continue
-            if flt=="Issues" and status not in ("failed","archive_failed","archive_warning"): continue
+            if flt=="Complete" and status not in ("converted","converted_with_warning","already_converted"): continue
+            if flt=="Issues" and status not in ("failed","archive_failed","archive_warning","converted_with_warning"): continue
             if flt=="Unmatched" and not unmatched: continue
             photo=r.get("photo",""); video=r.get("video",""); output=r.get("output","")
             name=Path(photo).name if photo else Path(video).name if video else "—"
             if kind=="pair" and video: name += " + " + Path(video).name
-            tag="unmatched" if unmatched else "complete" if status in ("converted","already_converted") else "issue" if status in ("failed","archive_failed","archive_warning") else "planned"
+            tag="unmatched" if unmatched else "warning" if status=="converted_with_warning" else "complete" if status in ("converted","already_converted") else "issue" if status in ("failed","archive_failed","archive_warning") else "planned"
             iid=str(i)
             self.queue_table.insert("","end",iid=iid,values=(kind.replace("unmatched_","unmatched "),name,status,r.get("message","—"),Path(output).name if output else "—"),tags=(tag,))
             self.queue_rows[iid]=r
@@ -571,8 +639,8 @@ class App(tk.Tk):
 
         self._save()
         worker_args = [str(folder), "-o", str(out), "-j", str(workers), "--gui"]
-        if not self.archive_originals.get():
-            worker_args.append("--keep-originals")
+        if self.archive_originals.get():
+            worker_args.append("--archive-originals")
         if run_dry:
             worker_args.append("--dry-run")
         if getattr(sys, "frozen", False):
@@ -581,12 +649,8 @@ class App(tk.Tk):
             cmd = [sys.executable, "--l2m-worker", *worker_args]
         else:
             cmd = [sys.executable, str(SCRIPT), *worker_args]
-        if self.h264.get():
-            cmd.append("--h264")
-        if not self.samsung.get():
-            cmd.append("--no-samsung")
-        if not self.keep_structure.get():
-            cmd.append("--flat")
+        if self.samsung.get():
+            cmd.append("--samsung")
 
         self.cancelled = False
         self.bar.configure(value=0)
