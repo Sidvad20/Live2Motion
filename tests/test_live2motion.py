@@ -90,7 +90,7 @@ class ArchiveTests(unittest.TestCase):
 
 
 class ConverterSafetyTests(unittest.TestCase):
-    def test_hdr_candidate_is_not_flattened_to_sdr(self):
+    def test_unvalidated_hdr_candidate_is_not_flattened_to_sdr(self):
         from types import SimpleNamespace
 
         photo = Path("IMG_HDR.HEIC")
@@ -98,12 +98,12 @@ class ConverterSafetyTests(unittest.TestCase):
         output = Path("out") / "IMG_HDR.jpg"
         detected = SimpleNamespace(
             hdr_candidate=True,
-            hdr_validated=True,
-            kind="APPLE_HDR_HEIC_GAINMAP_VALIDATED",
+            hdr_validated=False,
+            kind="APPLE_HDR_HEIC_GAINMAP_CANDIDATE",
         )
         with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
              mock.patch.object(l2m, "mov_to_mp4") as remux:
-            with self.assertRaisesRegex(RuntimeError, "strict Google Motion Photo 1.0"):
+            with self.assertRaisesRegex(RuntimeError, "not fully validated"):
                 l2m.convert(photo, mov, output, h264=False)
         remux.assert_not_called()
         self.assertFalse(output.exists())
@@ -165,22 +165,55 @@ class HdrConversionIntegrationTests(unittest.TestCase):
             remux.assert_called_once_with(mov, False)
             writer.assert_called_once()
 
-    def test_hdr_requires_explicit_google_profile(self):
+    def test_hdr_default_samsung_profile_uses_hybrid_writer(self):
         from types import SimpleNamespace
+        import tempfile
 
-        detected = SimpleNamespace(
-            hdr_candidate=True,
-            hdr_validated=True,
-            kind="APPLE_HDR_HEIC_GAINMAP_VALIDATED",
-        )
-        with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
-             mock.patch.object(l2m, "mov_to_mp4") as remux:
-            with self.assertRaisesRegex(RuntimeError, "--no-samsung"):
-                l2m.convert(
-                    Path("IMG_HDR.HEIC"), Path("IMG_HDR.MOV"),
-                    Path("out") / "IMG_HDRMP.jpg", h264=False, samsung=True
-                )
-        remux.assert_not_called()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            photo = root / "IMG_HDR.HEIC"
+            mov = root / "IMG_HDR.MOV"
+            requested_output = root / "out" / "IMG_HDRMP.jpg"
+            photo.write_bytes(b"source-heic-fixture")
+            mov.write_bytes(b"source-mov-fixture")
+            detected = SimpleNamespace(
+                hdr_candidate=True,
+                hdr_validated=True,
+                kind="APPLE_HDR_HEIC_GAINMAP_VALIDATED",
+            )
+            fake_mp4 = b"\\x00\\x00\\x00\\x18ftypmp42" + b"M" * 24
+
+            def fake_reconstruct(_photo, scratch):
+                scratch = Path(scratch)
+                scratch.mkdir(parents=True, exist_ok=True)
+                base, raw, meta = scratch / "base.jpg", scratch / "raw.bin", scratch / "meta.json"
+                base.write_bytes(b"base")
+                raw.write_bytes(b"raw")
+                meta.write_text("{}")
+                return {"base_jpeg": str(base), "hdr_rgba16f": str(raw), "metadata_json": str(meta)}
+
+            def fake_encode(_base, _raw, _meta, output):
+                Path(output).write_bytes(b"\\xff\\xd8" + b"U" * 1500 + b"\\xff\\xd9")
+                return {"output_jpeg": str(output)}
+
+            def fake_write(_ultrahdr, _mp4, output, **_kwargs):
+                Path(output).parent.mkdir(parents=True, exist_ok=True)
+                Path(output).write_bytes(b"\\xff\\xd8" + b"H" * 1600 + b"\\xff\\xd9")
+                return {"output_path": str(output)}
+
+            with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
+                 mock.patch.object(l2m, "mov_to_mp4", return_value=fake_mp4), \
+                 mock.patch("live2motion_apple_hdr.reconstruct_apple_hdr_linear_rgba16f",
+                            side_effect=fake_reconstruct), \
+                 mock.patch("live2motion_ultrahdr.encode_ultrahdr_from_reconstruction",
+                            side_effect=fake_encode), \
+                 mock.patch("live2motion_motion_photo.write_ultrahdr_hybrid_motion_photo",
+                            side_effect=fake_write) as writer:
+                result = l2m.convert(photo, mov, requested_output, h264=False, samsung=True)
+
+            self.assertTrue(result.name.startswith("MV"))
+            self.assertTrue(result.stem.endswith("MP"))
+            writer.assert_called_once()
 
     def test_unvalidated_hdr_candidate_is_not_flattened(self):
         from types import SimpleNamespace
@@ -235,7 +268,7 @@ class WorkflowTests(unittest.TestCase):
             out = base / "output"
             motion = out / "Motion_Photos"
             motion.mkdir(parents=True)
-            (motion / "IMG_1001MP.jpg").write_bytes(motion_photo_bytes())
+            (motion / "MVIMG_IMG_1001MP.jpg").write_bytes(motion_photo_bytes())
             argv = ["live2motion.py", str(root), "-o", str(out)]
             with mock.patch.object(sys, "argv", argv), mock.patch.object(l2m, "find_ffmpeg", return_value="ffmpeg"):
                 workflow.main()
