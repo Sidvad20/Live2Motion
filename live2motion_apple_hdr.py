@@ -337,7 +337,7 @@ def _linearize_rec709(values):
 
     v = np.clip(np.asarray(values, dtype=np.float32), 0.0, 1.0)
     return np.where(
-        v < 0.081,
+        v <= 0.081,
         v / 4.5,
         np.power((v + 0.099) / 1.099, 1.0 / 0.45),
     ).astype(np.float32, copy=False)
@@ -491,7 +491,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
     rows_written = 0
     try:
         with base_part.open("rb") as check:
-            if check.read(2) != b"\\xff\\xd8":
+            if check.read(2) != bytes((0xFF, 0xD8)):
                 raise ValueError("Generated SDR base is not a valid JPEG")
         with raw_part.open("wb") as stream:
             for top in range(0, height, tile_rows):
