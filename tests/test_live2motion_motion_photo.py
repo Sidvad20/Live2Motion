@@ -75,7 +75,8 @@ class MotionPhotoWriterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             image, video, output = root / "plain.jpg", root / "v.mp4", root / "out.jpg"
-            image.write_bytes(b"\xff\xd8" + b"x" * 1500 + b"\xff\xd9")
+            plain = b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 4) + b"JF" + b"\xff\xda\x00\x02" + b"scan-data" * 200 + b"\xff\xd9"
+            image.write_bytes(plain)
             video.write_bytes(fake_mp4())
             with self.assertRaisesRegex(ValueError, "MPF and Ultra HDR"):
                 write_ultrahdr_motion_photo(image, video, output)

@@ -105,6 +105,11 @@ def _has_ultrahdr_evidence(segments: list[tuple[int, bytes, bytes]], xmp: bytes)
     try:
         root = ET.fromstring(xmp)
         has_gainmap_metadata = any(
+            attribute == _q(NS_HDRGM, "Version")
+            or attribute.endswith("}Version") and "gain-map" in attribute.casefold()
+            for element in root.iter()
+            for attribute in element.attrib
+        ) or any(
             element.tag == _q(NS_HDRGM, "Version")
             or element.tag.endswith("}Version") and "gain-map" in element.tag.casefold()
             for element in root.iter()
