@@ -195,7 +195,7 @@ def _merge_motion_xmp(ultrahdr_jpeg: bytes, video_length: int,
                       presentation_timestamp_us: int) -> bytes:
     segments, tail = _jpeg_segments(ultrahdr_jpeg)
     has_mpf = any(
-        marker == 0xE2 and payload.startswith(b"MPF\\x00")
+        marker == 0xE2 and payload.startswith(b"MPF\x00")
         for marker, _full, payload in segments
     )
     if not has_mpf:
