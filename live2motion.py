@@ -180,14 +180,6 @@ def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True)
                 f"HDR source type '{image_probe.kind}' is not yet supported by the Apple HEIC "
                 "gain-map pipeline. Conversion stopped without writing output."
             )
-        if samsung:
-            raise RuntimeError(
-                "Ultra HDR Motion Photo uses the strict Google Motion Photo 1.0 profile. "
-                "The legacy Samsung SEF trailer cannot be appended after its terminal video. "
-                "Re-run with --no-samsung to use the standards-based HDR profile; "
-                "Samsung Gallery compatibility is not yet device-validated."
-            )
-
         # HDR video must never be silently transcoded to 8-bit SDR by the optional H.264 path.
         if h264:
             from live2motion_hdr import probe_video
@@ -205,11 +197,20 @@ def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True)
 
         from live2motion_apple_hdr import reconstruct_apple_hdr_linear_rgba16f
         from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
-        from live2motion_motion_photo import motion_photo_filename, write_ultrahdr_motion_photo
+        from live2motion_motion_photo import (
+            hybrid_motion_photo_filename,
+            motion_photo_filename,
+            write_ultrahdr_hybrid_motion_photo,
+            write_ultrahdr_motion_photo,
+        )
 
         final_out = out
-        if not final_out.stem.upper().endswith("MP"):
-            final_out = final_out.with_name(motion_photo_filename(final_out.stem))
+        if samsung:
+            desired_name = hybrid_motion_photo_filename(final_out.stem)
+        else:
+            desired_name = motion_photo_filename(final_out.stem)
+        if final_out.name != desired_name:
+            final_out = final_out.with_name(desired_name)
         final_out.parent.mkdir(parents=True, exist_ok=True)
 
         # All intermediate HDR assets remain in a private per-job scratch directory.
@@ -229,12 +230,20 @@ def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True)
             mp4_path = scratch / "motion_video.mp4"
             mp4_path.write_bytes(mp4_bytes)
 
-            write_ultrahdr_motion_photo(
-                ultrahdr_path,
-                mp4_path,
-                final_out,
-                presentation_timestamp_us=-1,
-            )
+            if samsung:
+                write_ultrahdr_hybrid_motion_photo(
+                    ultrahdr_path,
+                    mp4_path,
+                    final_out,
+                    presentation_timestamp_us=-1,
+                )
+            else:
+                write_ultrahdr_motion_photo(
+                    ultrahdr_path,
+                    mp4_path,
+                    final_out,
+                    presentation_timestamp_us=-1,
+                )
             base_bytes = Path(reconstruction["base_jpeg"]).read_bytes()
             timestamp = capture_time(photo, base_bytes)
             os.utime(final_out, (timestamp, timestamp))
@@ -290,21 +299,27 @@ def scan(folder: Path, exclude: Path):
     return pairs, [photos[k] for k in order if k not in movs], sorted(m for k, m in movs.items() if k not in photos)
 
 
-def out_names(pairs, root: Path, out_dir: Path, prefix: str, flat: bool):
-    """Choose Motion Photo 1.0-compliant names with the required MP suffix."""
-    from live2motion_motion_photo import motion_photo_filename
+def out_names(
+    pairs, root: Path, out_dir: Path, prefix: str, flat: bool, *, samsung: bool = False
+):
+    """Choose an MP-suffixed filename for the selected compatibility profile."""
+    from live2motion_motion_photo import (
+        hybrid_motion_photo_filename,
+        motion_photo_filename,
+    )
 
+    make_name = hybrid_motion_photo_filename if samsung else motion_photo_filename
     if not flat:
         for p, m in pairs:
             stem = f"{prefix}{p.stem}"
-            yield p, m, out_dir / p.relative_to(root).parent / motion_photo_filename(stem)
+            yield p, m, out_dir / p.relative_to(root).parent / make_name(stem)
         return
     count = {}
     for p, _ in pairs:
         count[p.stem.lower()] = count.get(p.stem.lower(), 0) + 1
     for p, m in pairs:
         stem = p.stem if count[p.stem.lower()] == 1 else f"{p.parent.name}_{p.stem}"
-        yield p, m, out_dir / motion_photo_filename(f"{prefix}{stem}")
+        yield p, m, out_dir / make_name(f"{prefix}{stem}")
 
 
 def looks_complete(path: Path) -> bool:
