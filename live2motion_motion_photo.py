@@ -194,7 +194,20 @@ def _make_app1(payload: bytes) -> bytes:
 def _merge_motion_xmp(ultrahdr_jpeg: bytes, video_length: int,
                       presentation_timestamp_us: int) -> bytes:
     segments, tail = _jpeg_segments(ultrahdr_jpeg)
-    xmp_index, old_xmp = _find_xmp_payload(segments)
+    has_mpf = any(
+        marker == 0xE2 and payload.startswith(b"MPF\\x00")
+        for marker, _full, payload in segments
+    )
+    if not has_mpf:
+        raise ValueError(
+            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
+        )
+    try:
+        xmp_index, old_xmp = _find_xmp_payload(segments)
+    except ValueError as exc:
+        raise ValueError(
+            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
+        ) from exc
     if not _has_ultrahdr_evidence(segments, old_xmp):
         raise ValueError(
             "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
