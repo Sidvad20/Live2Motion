@@ -44,7 +44,7 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: live2motion-ultrahdr-samsung-gallery-test
-          path: artifacts/gallery-test/Live2Motion_UltraHDR_Samsung_Gallery_Test.zip
+          name: live2motion-ultrahdr-hybrid-gallery-test
+          path: artifacts/gallery-test/Live2Motion_UltraHDR_Hybrid_Gallery_Test.zip
           if-no-files-found: error
           retention-days: 14
