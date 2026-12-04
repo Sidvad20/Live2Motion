@@ -212,7 +212,9 @@ def main():
     motion_dir, archive_dir = out_root / "Motion_Photos", out_root / "Original_Pairs"
     samsung = not args.no_samsung
     jobs = [(p, m, target, args.h264, samsung)
-            for p, m, target in converter.out_names(pairs, root, motion_dir, args.prefix, args.flat)]
+            for p, m, target in converter.out_names(
+                pairs, root, motion_dir, args.prefix, args.flat, samsung=samsung
+            )]
     reserved, prepared = set(), []
     for photo, mov, target, h264, use_samsung in jobs:
         target = non_conflicting_output(target, reserved, use_samsung)
