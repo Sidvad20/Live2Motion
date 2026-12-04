@@ -23,7 +23,6 @@ NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Live2Motion - iPhone to Android")
         self.title("Live2Motion")
         self.geometry("1300x880")
         self.minsize(1080, 740)
@@ -48,6 +47,7 @@ class App(tk.Tk):
         self.queue_rows = {}
         self.log_lines = []
         self.current_page = "Overview"
+        self.current_run_dry_run = False
         self._refresh_report()
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -258,7 +258,8 @@ class App(tk.Tk):
         heading = tk.Frame(page, bg=c["bg"])
         heading.pack(fill="x")
         tk.Label(heading, text="Batch activity", bg=c["bg"], fg=c["ink"], font=("Segoe UI", 22, "bold")).pack(side="left")
-        self._button(heading, "Cancel batch", self.cancel, secondary=True, state="disabled").pack(side="right")
+        self.queue_cancel_btn = self._button(heading, "Cancel batch", self.cancel, secondary=True, state="disabled")
+        self.queue_cancel_btn.pack(side="right")
         progress = self._card(page, "01  ·  PROGRESS", "Current batch")
         self.bar = ttk.Progressbar(progress, mode="determinate", maximum=100, style="Glass.Horizontal.TProgressbar")
         self.bar.pack(fill="x", pady=(0, 7))
@@ -481,7 +482,7 @@ class App(tk.Tk):
     def _card(self, parent, eyebrow, title):
         c = self.palette
         card = tk.Frame(parent, bg=c["card"], padx=24, pady=22,
-                        highlightthickness=1, highlightbackground="#78909D")
+                        highlightthickness=1, highlightbackground=c["line"])
         card.pack(fill="x", pady=12)
         tk.Label(card, text=eyebrow, bg=c["card"], fg=c["accent"],
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
@@ -492,7 +493,7 @@ class App(tk.Tk):
     def _button(self, parent, text, command, secondary=False, state="normal"):
         c = self.palette
         bg = c["soft"] if secondary else c["accent"]
-        fg = c["ink"] if secondary else "#FFFFFF"
+        fg = c["ink"] if secondary else "#15120D"
         return tk.Button(parent, text=text, command=command, state=state,
                          bg=bg, fg=fg, activebackground=c["mint"], activeforeground=c["ink"],
                          disabledforeground="#9BA8AE", relief="flat", bd=0,
@@ -530,6 +531,8 @@ class App(tk.Tk):
             self.run_btn.configure(state="disabled" if running else "normal")
         if getattr(self, "cancel_btn", None):
             self.cancel_btn.configure(state="normal" if running else "disabled")
+        if getattr(self, "queue_cancel_btn", None):
+            self.queue_cancel_btn.configure(state="normal" if running else "disabled")
         self.top_status.configure(text="●  RUNNING" if running else "●  READY",
                                   fg=self.palette["warning"] if running else "#75B895")
 
@@ -538,7 +541,9 @@ class App(tk.Tk):
         self.status.set(f"{done} of {total} processed")
 
     # ---- run / cancel
-    def start(self):
+    def start(self, force_dry_run=None):
+        run_dry = self.dry_run.get() if force_dry_run is None else bool(force_dry_run)
+        self.current_run_dry_run = run_dry
         folder = Path(self.input_path.get())
         out = Path(self.output_path.get())
         if not folder.is_dir():
@@ -568,7 +573,7 @@ class App(tk.Tk):
         worker_args = [str(folder), "-o", str(out), "-j", str(workers), "--gui"]
         if not self.archive_originals.get():
             worker_args.append("--keep-originals")
-        if self.dry_run.get():
+        if run_dry:
             worker_args.append("--dry-run")
         if getattr(sys, "frozen", False):
             # Re-enter the bundled EXE in worker mode; its entry point dispatches
@@ -586,7 +591,7 @@ class App(tk.Tk):
         self.cancelled = False
         self.bar.configure(value=0)
         self.show_page("Queue")
-        self.status.set("Scanning..." if self.dry_run.get() else "Starting...")
+        self.status.set("Scanning..." if run_dry else "Starting...")
         self.set_running(True)
         self.write_log("\n$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
         env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
@@ -650,7 +655,7 @@ class App(tk.Tk):
     def done(self, code, summary):
         self.set_running(False)
         self._refresh_report()
-        kind = "Scan" if self.dry_run.get() else "Conversion"
+        kind = "Scan" if self.current_run_dry_run else "Conversion"
         self._record_history(kind, summary or ("Finished" if code == 0 else f"Exit code {code}"))
         self._populate_queue()
         self._render_overview_metrics()
@@ -661,7 +666,7 @@ class App(tk.Tk):
         if code == 0:
             self.bar.configure(value=100)
             self.status.set(summary or "Finished.")
-            if self.dry_run.get():
+            if self.current_run_dry_run:
                 messagebox.showinfo("Dry run complete", (summary or "Scan complete.") +
                                     "\n\nNo source files were changed. Review conversion_report.csv in the output folder.")
             else:
