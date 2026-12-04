@@ -181,7 +181,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                 hdr_validated=True,
                 kind="APPLE_HDR_HEIC_GAINMAP_VALIDATED",
             )
-            fake_mp4 = b"\\x00\\x00\\x00\\x18ftypmp42" + b"M" * 24
+            fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"M" * 24
 
             def fake_reconstruct(_photo, scratch):
                 scratch = Path(scratch)
@@ -193,12 +193,12 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                 return {"base_jpeg": str(base), "hdr_rgba16f": str(raw), "metadata_json": str(meta)}
 
             def fake_encode(_base, _raw, _meta, output):
-                Path(output).write_bytes(b"\\xff\\xd8" + b"U" * 1500 + b"\\xff\\xd9")
+                Path(output).write_bytes(b"\xff\xd8" + b"U" * 1500 + b"\xff\xd9")
                 return {"output_jpeg": str(output)}
 
             def fake_write(_ultrahdr, _mp4, output, **_kwargs):
                 Path(output).parent.mkdir(parents=True, exist_ok=True)
-                Path(output).write_bytes(b"\\xff\\xd8" + b"H" * 1600 + b"\\xff\\xd9")
+                Path(output).write_bytes(b"\xff\xd8" + b"H" * 1600 + b"\xff\xd9")
                 return {"output_path": str(output)}
 
             with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
