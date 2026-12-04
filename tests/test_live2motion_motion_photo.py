@@ -4,8 +4,11 @@ import unittest
 from pathlib import Path
 
 from live2motion_motion_photo import (
+    hybrid_motion_photo_filename,
     motion_photo_filename,
+    verify_ultrahdr_hybrid_motion_photo,
     verify_ultrahdr_motion_photo,
+    write_ultrahdr_hybrid_motion_photo,
     write_ultrahdr_motion_photo,
 )
 
@@ -96,6 +99,65 @@ class MotionPhotoWriterTests(unittest.TestCase):
     def test_writer_uses_required_mp_filename_suffix(self):
         self.assertEqual(motion_photo_filename("IMG_3431"), "IMG_3431MP.jpg")
         self.assertEqual(motion_photo_filename("IMG_3431MP"), "IMG_3431MP.jpg")
+
+
+    def test_builds_hybrid_google_legacy_and_samsung_sef_ultrahdr(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image = root / "ultrahdr.jpg"
+            video = root / "clip.mp4"
+            output = root / "MVIMG_3431MP.jpg"
+            image.write_bytes(fake_ultrahdr_jpeg())
+            video.write_bytes(fake_mp4())
+
+            result = write_ultrahdr_hybrid_motion_photo(image, video, output)
+
+            self.assertTrue(output.is_file())
+            self.assertEqual(
+                result["profile"], "hybrid_google_legacy_samsung_sef_ultrahdr"
+            )
+            data = output.read_bytes()
+            verified = verify_ultrahdr_hybrid_motion_photo(data)
+            self.assertTrue(verified["samsung_sef_present"])
+            self.assertTrue(verified["google_legacy_microvideo_present"])
+            self.assertFalse(verified["video_terminal"])
+            self.assertIn(b"hdrgm:Version", data)
+            self.assertIn(b"Camera:MicroVideo", data)
+            self.assertIn(b"Camera:MicroVideoOffset", data)
+            self.assertIn(b"SEFH", data)
+            self.assertTrue(data.endswith(b"SEFT"))
+            self.assertNotIn(b"Container:Directory", data)
+
+    def test_hybrid_verifier_checks_google_offset_and_samsung_trailer(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image, video, output = root / "source.jpg", root / "v.mp4", root / "MVIMG_outMP.jpg"
+            image.write_bytes(fake_ultrahdr_jpeg())
+            video.write_bytes(fake_mp4())
+            write_ultrahdr_hybrid_motion_photo(image, video, output)
+            data = bytearray(output.read_bytes())
+            data[-8:-4] = struct.pack("<I", 23)
+            with self.assertRaises(ValueError):
+                verify_ultrahdr_hybrid_motion_photo(bytes(data))
+
+    def test_hybrid_writer_requires_google_gallery_filename_prefix(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image, video, output = root / "source.jpg", root / "v.mp4", root / "not_mvMP.jpg"
+            image.write_bytes(fake_ultrahdr_jpeg())
+            video.write_bytes(fake_mp4())
+            with self.assertRaisesRegex(ValueError, "start with MV"):
+                write_ultrahdr_hybrid_motion_photo(image, video, output)
+
+    def test_hybrid_filename_uses_mv_prefix_and_mp_suffix(self):
+        self.assertEqual(
+            hybrid_motion_photo_filename("IMG_3431"),
+            "MVIMG_IMG_3431MP.jpg",
+        )
+        self.assertEqual(
+            hybrid_motion_photo_filename("MVIMG_IMG_3431MP"),
+            "MVIMG_IMG_3431MP.jpg",
+        )
 
 
 if __name__ == "__main__":
