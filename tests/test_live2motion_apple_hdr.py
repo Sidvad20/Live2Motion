@@ -199,7 +199,8 @@ class AppleHdrRawAssetTests(unittest.TestCase):
             raw = np.fromfile(result["hdr_rgba16f"], dtype="<f2").reshape(4, 4, 4)
             self.assertEqual(raw.shape, (4, 4, 4))
             self.assertTrue(np.all(raw[..., 3] == 1.0))
-            self.assertTrue(np.all(raw[..., :3] > 1.0))
+            expected = float(apple._linearize_srgb(np.array([128 / 255], dtype=np.float32))[0]) * result["headroom"]
+            np.testing.assert_allclose(raw[..., :3], expected, rtol=1e-3, atol=1e-3)
             metadata = json.loads(Path(result["metadata_json"]).read_text())
             self.assertEqual(metadata["raw_pixel_format"], "RGBAHalfFloat")
             self.assertFalse(metadata["android_ultrahdr_translation_validated"])
