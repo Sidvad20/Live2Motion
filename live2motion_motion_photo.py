@@ -298,6 +298,277 @@ def verify_ultrahdr_motion_photo(data: bytes) -> dict[str, Any]:
     }
 
 
+
+def _hybrid_motion_xmp_packet(
+    existing_xmp: bytes, video_offset_from_eof: int, presentation_timestamp_us: int
+) -> bytes:
+    """Add Google legacy MicroVideo and Samsung MotionPhoto XMP to Ultra HDR XMP.
+
+    This is a cross-vendor compatibility profile, not strict Motion Photo 1.0:
+    Samsung's SEF directory follows the MP4, so the Google 1.0 terminal-item
+    Container:Directory cannot truthfully describe this physical layout.
+    """
+    if video_offset_from_eof <= 0:
+        raise ValueError("Google MicroVideoOffset must be positive")
+    if presentation_timestamp_us < -1:
+        raise ValueError("Presentation timestamp must be -1 or a non-negative microsecond value")
+    try:
+        root = ET.fromstring(existing_xmp)
+    except ET.ParseError as exc:
+        raise ValueError(f"Existing Ultra HDR XMP could not be parsed: {exc}") from exc
+
+    descriptions = list(root.iter(_q(NS_RDF, "Description")))
+    if descriptions:
+        description = descriptions[0]
+    else:
+        rdf = next(root.iter(_q(NS_RDF, "RDF")), None)
+        if rdf is None:
+            raise ValueError("Existing Ultra HDR XMP has no RDF metadata container")
+        description = ET.SubElement(rdf, _q(NS_RDF, "Description"))
+
+    # Samsung's native metadata plus Google Photos' widely used legacy fields.
+    # Namespace URI is identical regardless of the serialized XML prefix.
+    camera_values = {
+        "MotionPhoto": "1",
+        "MotionPhotoVersion": "1",
+        "MotionPhotoPresentationTimestampUs": str(presentation_timestamp_us),
+        "MicroVideo": "1",
+        "MicroVideoVersion": "1",
+        "MicroVideoOffset": str(video_offset_from_eof),
+        "MicroVideoPresentationTimestampUs": str(presentation_timestamp_us),
+    }
+    for key, value in camera_values.items():
+        description.set(_q(NS_CAMERA, key), value)
+
+    # A Google Motion Photo 1.0 directory would promise the video is terminal.
+    # Here Samsung's SEF footer follows it, so omit that incompatible directory.
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag == _q(NS_CONTAINER, "Directory"):
+                parent.remove(child)
+
+    xml = ET.tostring(root, encoding="utf-8", xml_declaration=False)
+    return (
+        b'<?xpacket begin="\xef\xbb\xbf" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        + xml
+        + b"<?xpacket end='w'?>"
+    )
+
+
+def _merge_hybrid_motion_xmp(
+    ultrahdr_jpeg: bytes, video_offset_from_eof: int, presentation_timestamp_us: int
+) -> bytes:
+    segments, tail = _jpeg_segments(ultrahdr_jpeg)
+    has_mpf = any(
+        marker == 0xE2 and payload.startswith(b"MPF\x00")
+        for marker, _full, payload in segments
+    )
+    if not has_mpf:
+        raise ValueError("Primary JPEG is missing Ultra HDR MPF gain-map evidence")
+    try:
+        xmp_index, old_xmp = _find_xmp_payload(segments)
+    except ValueError as exc:
+        raise ValueError("Primary JPEG is missing its standard Ultra HDR XMP packet") from exc
+    if not _has_ultrahdr_evidence(segments, old_xmp):
+        raise ValueError("Primary JPEG is missing Ultra HDR gain-map XMP evidence")
+    new_xmp = _hybrid_motion_xmp_packet(
+        old_xmp, video_offset_from_eof, presentation_timestamp_us
+    )
+    new_segments = [
+        _make_app1(new_xmp) if index == xmp_index else full
+        for index, (_marker, full, _payload) in enumerate(segments)
+    ]
+    return b"\xff\xd8" + b"".join(new_segments) + tail
+
+
+def _build_samsung_sef_trailer(mp4: bytes) -> tuple[bytes, int]:
+    """Build the Samsung MotionPhoto_Data record and SEFH/SEFT index.
+
+    The record layout matches the working Samsung profile already tested on
+    the Galaxy S23 Ultra: marker + name length + MotionPhoto_Data + MP4, followed
+    by the version-107 SEF directory and footer.
+    """
+    if len(mp4) < 16 or mp4[4:8] != b"ftyp":
+        raise ValueError("Samsung MotionPhoto_Data payload must be a valid MP4/ISO-BMFF stream")
+    name = b"MotionPhoto_Data"
+    record_header = struct.pack("<HHI", 0, 0x0A30, len(name)) + name
+    record = record_header + mp4
+    directory = (
+        b"SEFH"
+        + struct.pack("<II", 107, 1)
+        + struct.pack("<HHII", 0, 0x0A30, len(record), len(record))
+    )
+    trailer = record + directory + struct.pack("<I", len(directory)) + b"SEFT"
+    video_offset_from_eof = len(trailer) - len(record_header)
+    return trailer, video_offset_from_eof
+
+
+def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
+    """Verify Ultra HDR + Google legacy MicroVideo + Samsung SEF hybrid layout."""
+    segments, _tail = _jpeg_segments(data)
+    _, xmp = _find_xmp_payload(segments)
+    if not _has_ultrahdr_evidence(segments, xmp):
+        raise ValueError("Hybrid primary is missing Ultra HDR MPF/gain-map evidence")
+    try:
+        root = ET.fromstring(xmp)
+    except ET.ParseError as exc:
+        raise ValueError(f"Hybrid XMP could not be parsed: {exc}") from exc
+
+    description = next(root.iter(_q(NS_RDF, "Description")), None)
+    if description is None:
+        raise ValueError("Hybrid XMP has no RDF Description")
+    camera = {
+        key.rsplit("}", 1)[-1]: value
+        for key, value in description.attrib.items()
+        if key.startswith("{" + NS_CAMERA + "}")
+    }
+    required = {
+        "MotionPhoto": "1",
+        "MotionPhotoVersion": "1",
+        "MicroVideo": "1",
+        "MicroVideoVersion": "1",
+    }
+    for key, expected in required.items():
+        if camera.get(key) != expected:
+            raise ValueError(f"Hybrid Camera:{key} metadata is missing or invalid")
+    if any(root.iter(_q(NS_CONTAINER, "Directory"))):
+        raise ValueError("Hybrid legacy profile must not contain a false terminal-video Container directory")
+
+    try:
+        video_offset = int(camera["MicroVideoOffset"])
+    except (KeyError, ValueError) as exc:
+        raise ValueError("Google legacy MicroVideoOffset is missing or invalid") from exc
+    if video_offset <= 0 or video_offset >= len(data):
+        raise ValueError("Google legacy MicroVideoOffset is outside the file")
+    video_start = len(data) - video_offset
+
+    if data[-4:] != b"SEFT":
+        raise ValueError("Samsung SEF footer is missing")
+    if len(data) < 8:
+        raise ValueError("Samsung SEF footer is truncated")
+    directory_length = struct.unpack("<I", data[-8:-4])[0]
+    directory_start = len(data) - 8 - directory_length
+    if directory_start < 0:
+        raise ValueError("Samsung SEF directory length is outside the file")
+    directory = data[directory_start:-8]
+    if len(directory) != directory_length or len(directory) != 24 or directory[:4] != b"SEFH":
+        raise ValueError("Samsung SEF directory structure is invalid")
+    version, count = struct.unpack("<II", directory[4:12])
+    if version != 107 or count != 1:
+        raise ValueError("Unexpected Samsung SEF version or field count")
+    marker, marker_type, record_back_offset, record_size = struct.unpack(
+        "<HHII", directory[12:24]
+    )
+    if marker != 0 or marker_type != 0x0A30:
+        raise ValueError("Samsung SEF MotionPhoto_Data field marker is invalid")
+    record_start = directory_start - record_back_offset
+    if record_start < 2 or record_start + record_size != directory_start:
+        raise ValueError("Samsung SEF MotionPhoto_Data record bounds are invalid")
+    record = data[record_start:directory_start]
+    name = b"MotionPhoto_Data"
+    record_header = struct.pack("<HHI", 0, 0x0A30, len(name)) + name
+    if not record.startswith(record_header) or len(record) != record_size:
+        raise ValueError("Samsung MotionPhoto_Data record is malformed")
+    mp4_start = record_start + len(record_header)
+    if mp4_start != video_start:
+        raise ValueError("Google MicroVideoOffset does not point to the Samsung embedded MP4")
+    if data[mp4_start + 4:mp4_start + 8] != b"ftyp":
+        raise ValueError("Samsung embedded video does not begin with an MP4 ftyp box")
+    mp4_length = directory_start - mp4_start
+    if mp4_length < 16:
+        raise ValueError("Samsung embedded MP4 is unexpectedly small")
+    expected_offset = mp4_length + directory_length + 8
+    if video_offset != expected_offset:
+        raise ValueError("Google MicroVideoOffset does not include the complete Samsung SEF footer")
+    return {
+        "valid": True,
+        "profile": "hybrid_google_legacy_samsung_sef_ultrahdr",
+        "video_start": video_start,
+        "video_length": mp4_length,
+        "video_terminal": False,
+        "samsung_sef_present": True,
+        "google_legacy_microvideo_present": True,
+        "ultrahdr_markers_present": True,
+        "sef_version": version,
+    }
+
+
+def hybrid_motion_photo_filename(stem: str) -> str:
+    """Return a Google-legacy/Samsung hybrid name: MV...MP.jpg."""
+    cleaned = Path(stem).name
+    if not cleaned or cleaned in {".", ".."} or any(c in cleaned for c in ("/", "\\", "\0")):
+        raise ValueError("Invalid Motion Photo filename stem")
+    if cleaned.lower().endswith(".jpg") or cleaned.lower().endswith(".jpeg"):
+        cleaned = Path(cleaned).stem
+    if cleaned.upper().endswith("MP"):
+        cleaned = cleaned[:-2]
+    if not cleaned.upper().startswith("MV"):
+        cleaned = "MVIMG_" + cleaned
+    return cleaned + "MP.jpg"
+
+
+def write_ultrahdr_hybrid_motion_photo(
+    ultrahdr_jpeg: str | Path,
+    mp4_path: str | Path,
+    output_path: str | Path,
+    *,
+    presentation_timestamp_us: int = -1,
+) -> dict[str, Any]:
+    """Write one experimental Ultra HDR file with Google legacy + Samsung SEF support.
+
+    The output keeps the Ultra HDR JPEG intact, adds Camera:MicroVideo legacy
+    offset tags for Google Photos, then appends Samsung's MotionPhoto_Data and
+    SEF directory. It is intentionally not labelled as strict Motion Photo 1.0.
+    """
+    primary_path, video_path, output = map(Path, (ultrahdr_jpeg, mp4_path, output_path))
+    if output.exists():
+        raise FileExistsError(f"Refusing to overwrite existing hybrid Motion Photo: {output}")
+    if not output.name.upper().startswith("MV") or not output.stem.upper().endswith("MP"):
+        raise ValueError("Hybrid output filename must start with MV and end with MP.jpg")
+    if not primary_path.is_file() or primary_path.stat().st_size < 1024:
+        raise ValueError("Ultra HDR primary JPEG is missing or unexpectedly small")
+    if not video_path.is_file() or video_path.stat().st_size < 16:
+        raise ValueError("Motion Photo MP4 is missing or unexpectedly small")
+
+    primary = primary_path.read_bytes()
+    mp4 = video_path.read_bytes()
+    trailer, video_offset = _build_samsung_sef_trailer(mp4)
+    xmp_primary = _merge_hybrid_motion_xmp(
+        primary, video_offset, presentation_timestamp_us
+    )
+    assembled = xmp_primary + trailer
+    verification = verify_ultrahdr_hybrid_motion_photo(assembled)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(output.name + ".part")
+    if temporary.exists():
+        raise FileExistsError(f"Refusing to overwrite existing temporary file: {temporary}")
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(assembled)
+            stream.flush()
+            os.fsync(stream.fileno())
+        staged = temporary.read_bytes()
+        staged_result = verify_ultrahdr_hybrid_motion_photo(staged)
+        if staged_result != verification:
+            raise OSError("Staged hybrid Motion Photo failed structural verification")
+        temporary.replace(output)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+    return {
+        "output_path": str(output),
+        "output_bytes": output.stat().st_size,
+        "video_bytes": len(mp4),
+        "profile": verification["profile"],
+        "verification": verification,
+        "samsung_sef_appended": True,
+        "google_legacy_microvideo_present": True,
+        "strict_motion_photo_1_0": False,
+    }
+
+
 def motion_photo_filename(stem: str) -> str:
     """Return a Google Motion Photo 1.0 filename ending with the MP suffix."""
     cleaned = Path(stem).name
