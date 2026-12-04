@@ -1,0 +1,32 @@
+name: Ultra HDR native bridge (Windows x64)
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "native/ultrahdr_bridge/**"
+      - "live2motion_ultrahdr.py"
+      - ".github/workflows/ultrahdr-bridge-windows.yml"
+  pull_request:
+    paths:
+      - "native/ultrahdr_bridge/**"
+      - "live2motion_ultrahdr.py"
+      - ".github/workflows/ultrahdr-bridge-windows.yml"
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure native bridge
+        run: cmake -S native/ultrahdr_bridge -B build/ultrahdr -A x64
+      - name: Build native bridge
+        run: cmake --build build/ultrahdr --config Release --target live2motion_ultrahdr_bridge --parallel 2
+      - name: Verify bridge version
+        run: build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live2motion-ultrahdr-bridge-windows-x64
+          path: build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe
+          if-no-files-found: error
+          retention-days: 14
