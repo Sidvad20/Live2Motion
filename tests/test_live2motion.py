@@ -88,6 +88,27 @@ class ArchiveTests(unittest.TestCase):
             self.assertTrue(mov.exists())
 
 
+
+class ConverterSafetyTests(unittest.TestCase):
+    def test_hdr_candidate_is_not_flattened_to_sdr(self):
+        from types import SimpleNamespace
+
+        photo = Path("IMG_HDR.HEIC")
+        mov = Path("IMG_HDR.MOV")
+        output = Path("out") / "IMG_HDR.jpg"
+        detected = SimpleNamespace(
+            hdr_candidate=True,
+            hdr_validated=True,
+            kind="APPLE_HDR_HEIC_GAINMAP_VALIDATED",
+        )
+        with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
+             mock.patch.object(l2m, "mov_to_mp4") as remux:
+            with self.assertRaisesRegex(RuntimeError, "avoid losing HDR"):
+                l2m.convert(photo, mov, output, h264=False)
+        remux.assert_not_called()
+        self.assertFalse(output.exists())
+
+
 class WorkflowTests(unittest.TestCase):
     def test_dry_run_does_not_convert_or_move_originals(self):
         with tempfile.TemporaryDirectory() as td:

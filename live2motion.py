@@ -165,6 +165,23 @@ def capture_time(photo: Path, jpeg: bytes) -> float:
 
 # ----------------------------------------------------------------------------- convert
 def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True) -> Path:
+    # Until the v1.5 Ultra HDR writer is enabled, never silently flatten a
+    # source containing HDR/gain-map evidence into an ordinary SDR JPEG.
+    from live2motion_hdr import probe_image
+
+    image_probe = probe_image(photo)
+    if image_probe.hdr_candidate:
+        classification = (
+            "Apple HDR gain-map source metadata validated"
+            if image_probe.hdr_validated
+            else "possible HDR/gain-map source detected but not fully validated"
+        )
+        raise RuntimeError(
+            f"{classification} ({image_probe.kind}). The v1.5 Ultra HDR writer "
+            "is not enabled yet, so conversion was stopped to avoid losing HDR. "
+            "No output was written and the original pair was left untouched."
+        )
+
     mp4 = mov_to_mp4(mov, h264)
     base = to_jpeg_bytes(photo)
     tail = samsung_trailer(mp4) if samsung else mp4
@@ -180,7 +197,6 @@ def convert(photo: Path, mov: Path, out: Path, h264: bool, samsung: bool = True)
     os.utime(tmp, (t, t))         # keeps gallery sort order / date
     tmp.replace(out)              # only finished, verified files get the real name
     return out
-
 
 def _job(args):
     photo, mov, out, h264, samsung = args
