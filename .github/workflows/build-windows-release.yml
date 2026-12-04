@@ -43,6 +43,9 @@ jobs:
           & ".\build\ultrahdr\Release\live2motion_ultrahdr_bridge.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "Native Ultra HDR bridge smoke test failed." }
 
+      - name: Smoke-test actual Ultra HDR encoding and Motion Photo packaging
+        run: python tests/native_bridge_smoke.py build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe
+
       - name: Build portable GUI application
         run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
 

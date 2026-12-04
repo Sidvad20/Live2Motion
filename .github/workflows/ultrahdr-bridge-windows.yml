@@ -6,6 +6,8 @@ on:
     paths:
       - "native/ultrahdr_bridge/**"
       - "live2motion_ultrahdr.py"
+      - "live2motion_motion_photo.py"
+      - "tests/native_bridge_smoke.py"
       - ".github/workflows/ultrahdr-bridge-windows.yml"
   pull_request:
     paths:
@@ -18,12 +20,19 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install smoke-test dependencies
+        run: python -m pip install pillow numpy
       - name: Configure native bridge
         run: cmake -S native/ultrahdr_bridge -B build/ultrahdr -A x64
       - name: Build native bridge
         run: cmake --build build/ultrahdr --config Release --target live2motion_ultrahdr_bridge --parallel 2
       - name: Verify bridge version
         run: build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe --version
+      - name: Smoke-test actual Ultra HDR encoding and Motion Photo packaging
+        run: python tests/native_bridge_smoke.py build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe
       - uses: actions/upload-artifact@v4
         with:
           name: live2motion-ultrahdr-bridge-windows-x64

@@ -27,6 +27,7 @@ a = Analysis(
         "live2motion_ultrahdr",
         "live2motion_motion_photo",
         "pillow_heif",
+        "PIL.ImageCms",
         "numpy",
     ],
     hookspath=[],

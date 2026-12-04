@@ -27,6 +27,7 @@ a = Analysis(
         "live2motion_ultrahdr",
         "live2motion_motion_photo",
         "pillow_heif",
+        "PIL.ImageCms",
         "numpy",
     ],
     hookspath=[],
@@ -56,5 +57,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=True,
-    name="Live2Motion",
+    name="Live2MotionConsole",
 )
