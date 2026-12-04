@@ -29,7 +29,7 @@ def fake_ultrahdr_jpeg():
         b'</x:xmpmeta><?xpacket end="w"?>'
     )
     mpf = b"\xff\xe2" + struct.pack(">H", 2 + 4) + b"MPF\x00"
-    return b"\xff\xd8" + app1(xmp) + mpf + b"\xff\xda\x00\x02" + b"image-scan-data" + b"\xff\xd9"
+    return b"\xff\xd8" + app1(xmp) + mpf + b"\xff\xda\x00\x02" + b"image-scan-data" * 150 + b"\xff\xd9"
 
 
 def fake_mp4():
@@ -75,7 +75,7 @@ class MotionPhotoWriterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             image, video, output = root / "plain.jpg", root / "v.mp4", root / "out.jpg"
-            image.write_bytes(b"\xff\xd8" + b"x" * 1000 + b"\xff\xd9")
+            image.write_bytes(b"\xff\xd8" + b"x" * 1500 + b"\xff\xd9")
             video.write_bytes(fake_mp4())
             with self.assertRaisesRegex(ValueError, "MPF and Ultra HDR"):
                 write_ultrahdr_motion_photo(image, video, output)
