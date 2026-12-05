@@ -133,7 +133,7 @@ record = make_record
 def write_reports(out_root, source_root, records):
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "schema_version": 2, "app_version": "1.5.0-beta",
+        "schema_version": 3, "app_version": "1.5.1-beta",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "source_root": str(source_root), "output_root": str(out_root), "records": records,
     }
@@ -190,7 +190,8 @@ def main():
     compatibility = parser.add_mutually_exclusive_group()
     compatibility.add_argument("--samsung", action="store_true", help="Use the experimental Samsung SEF compatibility profile.")
     compatibility.add_argument("--no-samsung", action="store_false", dest="samsung", help=argparse.SUPPRESS)
-    parser.set_defaults(samsung=False, archive_originals=False)
+    parser.set_defaults(samsung=True, preserve_hdr=True, archive_originals=False)
+    parser.add_argument("--no-hdr", action="store_false", dest="preserve_hdr", help="Disable HDR preservation and produce SDR Motion Photos.")
     archive = parser.add_mutually_exclusive_group()
     archive.add_argument("--archive-originals", action="store_true", dest="archive_originals", help="archive originals only after verified conversion")
     archive.add_argument("--keep-originals", action="store_false", dest="archive_originals", help=argparse.SUPPRESS)
@@ -215,15 +216,15 @@ def main():
 
     motion_dir, archive_dir = out_root / "Motion_Photos", out_root / "Original_Pairs"
     samsung = args.samsung
-    jobs = [(p, m, target, args.h264, samsung)
+    jobs = [(p, m, target, args.h264, samsung, args.preserve_hdr)
             for p, m, target in converter.out_names(
                 pairs, root, motion_dir, args.prefix, args.flat, samsung=samsung
             )]
     reserved, prepared = set(), []
-    for photo, mov, target, h264, use_samsung in jobs:
+    for photo, mov, target, h264, use_samsung, preserve_hdr in jobs:
         target = non_conflicting_output(target, reserved, use_samsung)
         reserved.add(str(target).casefold())
-        prepared.append((photo, mov, target, h264, use_samsung))
+        prepared.append((photo, mov, target, h264, use_samsung, preserve_hdr))
     jobs = prepared
 
     out_root.mkdir(parents=True, exist_ok=True)
@@ -245,7 +246,7 @@ def main():
 
     if args.dry_run:
         ready = already = 0
-        for index, (photo, mov, output, _h264, use_samsung) in enumerate(jobs, 1):
+        for index, (photo, mov, output, _h264, use_samsung, _preserve_hdr) in enumerate(jobs, 1):
             complete = looks_complete(output, use_samsung)
             already += int(complete)
             ready += int(not complete)
@@ -319,7 +320,7 @@ def main():
 
 
     todo = []
-    for photo, mov, output, h264, use_samsung in jobs:
+    for photo, mov, output, h264, use_samsung, preserve_hdr in jobs:
         if looks_complete(output, use_samsung):
             already += 1
             handle_success(photo, mov, output, existed=True)
@@ -327,7 +328,7 @@ def main():
             if args.gui:
                 print(f"PROGRESS {processed} {len(jobs)}", flush=True)
         else:
-            todo.append((photo, mov, output, h264, use_samsung))
+            todo.append((photo, mov, output, h264, use_samsung, preserve_hdr))
 
     if todo:
         with ProcessPoolExecutor(max_workers=args.workers) as executor:
