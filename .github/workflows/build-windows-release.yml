@@ -122,7 +122,7 @@ jobs:
           name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release' && 'v1.5.0-beta' || 'v1.2.0') }}
           prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release' }}
           generate_release_notes: true
-          body: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release' && 'Beta pre-release. Google Photos Motion Photo 1.0 is the default; supported HDR preservation and SDR fallback are included. Real-device validation is still required.' || '' }}
+          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release') && 'Beta pre-release. Google Photos Motion Photo 1.0 is the default; supported HDR preservation and SDR fallback are included. Real-device validation is still required.' || '' }}
           overwrite_files: true
           files: release/*.zip
         env:
