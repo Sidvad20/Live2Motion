@@ -206,26 +206,29 @@ def convert(
     mov: Path,
     out: Path,
     h264: bool,
-    samsung: bool = False,
+    samsung: bool = True,
     *,
+    preserve_hdr: bool = True,
     return_details: bool = False,
 ):
     """Convert a Live Photo to Google Motion Photo 1.0, preserving valid HDR when possible."""
     from live2motion_hdr import probe_image
 
     photo, mov, out = Path(photo), Path(mov), Path(out)
-    image_probe = probe_image(photo)
+    image_probe = probe_image(photo) if preserve_hdr else None
     hdr_warning = ""
     video_warning = ""
     image_mode = "SDR"
     profile = "google_motion_photo_1.0_sdr"
 
-    if image_probe.hdr_candidate and not image_probe.hdr_validated:
+    if not preserve_hdr:
+        hdr_warning = "HDR preservation was disabled; converted as SDR."
+    elif image_probe is not None and image_probe.hdr_candidate and not image_probe.hdr_validated:
         hdr_warning = (
             f"HDR data was detected but could not be fully validated ({image_probe.kind}); "
             "converted using the source's decodable SDR rendition instead."
         )
-    elif image_probe.hdr_candidate and image_probe.kind != "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
+    elif image_probe is not None and image_probe.hdr_candidate and image_probe.kind != "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
         hdr_warning = (
             f"HDR source type '{image_probe.kind}' is not supported by the current HDR preservation path; "
             "converted using its SDR rendition instead."
@@ -258,7 +261,8 @@ def convert(
         mp4_path.write_bytes(mp4_bytes)
 
         hdr_succeeded = False
-        if image_probe.hdr_candidate and image_probe.hdr_validated and image_probe.kind == "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
+        if (image_probe is not None and image_probe.hdr_candidate and image_probe.hdr_validated
+                and image_probe.kind == "APPLE_HDR_HEIC_GAINMAP_VALIDATED"):
             try:
                 from live2motion_apple_hdr import reconstruct_apple_hdr_linear_rgba16f
                 from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
@@ -294,7 +298,7 @@ def convert(
                     write_ultrahdr_hybrid_motion_photo(
                         ultrahdr_path, mp4_path, out, presentation_timestamp_us=-1
                     )
-                    profile = "experimental_samsung_sef_google_legacy_ultrahdr"
+                    profile = "dual_google_samsung_ultrahdr"
                 else:
                     write_ultrahdr_motion_photo(
                         ultrahdr_path, mp4_path, out, presentation_timestamp_us=-1
@@ -316,7 +320,7 @@ def convert(
                 )
 
         if not hdr_succeeded:
-            base = to_jpeg_bytes(photo, force_reencode=bool(image_probe.hdr_candidate))
+            base = to_jpeg_bytes(photo, force_reencode=bool(image_probe and image_probe.hdr_candidate))
             if samsung:
                 # Explicit opt-in compatibility profile for Samsung Gallery.
                 tail = samsung_trailer(mp4_bytes)
@@ -336,7 +340,7 @@ def convert(
                 except Exception:
                     temporary.unlink(missing_ok=True)
                     raise
-                profile = "experimental_samsung_sef_google_legacy_sdr"
+                profile = "dual_google_samsung_sdr"
             else:
                 from live2motion_motion_photo import write_sdr_motion_photo
                 write_sdr_motion_photo(
@@ -358,10 +362,13 @@ def convert(
 
 
 def _job(args):
-    photo, mov, out, h264, samsung = args
+    photo, mov, out, h264, samsung, *options = args
+    preserve_hdr = options[0] if options else True
     try:
         details = convert(
-            photo, mov, out, h264, samsung, return_details=True
+            photo, mov, out, h264, samsung,
+            preserve_hdr=preserve_hdr,
+            return_details=True,
         )
         return "OK", photo, "", details
     except Exception as e:
@@ -393,7 +400,7 @@ def scan(folder: Path, exclude: Path):
 
 
 def out_names(
-    pairs, root: Path, out_dir: Path, prefix: str, flat: bool, *, samsung: bool = False
+    pairs, root: Path, out_dir: Path, prefix: str, flat: bool, *, samsung: bool = True
 ):
     """Choose an MP-suffixed filename for the selected compatibility profile."""
     from live2motion_motion_photo import (
