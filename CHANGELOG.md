@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.5.1-beta
+
+### Fixed
+- Restore the v1.2.0-style dual-compatible Google Photos + Samsung Gallery Motion Photo layout as the default.
+- Use the same embedded MP4 for Google legacy MicroVideo metadata and Samsung SEF indexing.
+- Add an optional HDR-preservation control; disabled, unsupported, or failed HDR still produces a dual-compatible SDR Motion Photo.
+
+### Improved
+- Keep originals unless archiving is explicitly enabled.
+- Add regression coverage for default dual-compatible SDR output and the HDR-disabled fallback.
+
+
 ## v1.2.0
 
 ### Added
