@@ -1,8 +1,8 @@
 # Live2Motion v1.5.0 — Ultra HDR and Motion Photo Technical Specification
 
-**Goal:** Google Photos-compatible Motion Photo 1.0 is the default; preserve genuine supported HDR as Ultra HDR when possible, and fall back to a standard SDR Motion Photo for every source with a decodable SDR rendition.
+**Goal:** one JPEG should play as a Motion Photo in both Google Photos and Samsung Gallery. Restore the v1.2.0 cross-vendor packaging model, with HDR as an optional enhancement and SDR fallback for supported decodable sources.
 
-**Product priority:** Google-standard output first. Samsung SEF/legacy packaging is an explicit experimental alternative, never the default.
+**Product priority:** dual Google + Samsung compatibility first. HDR is optional and must never block conversion.
 
 **Status:** Ultra HDR encoder and both strict/legacy-hybrid packaging POCs are implemented on `beta/v1.5.0`; real-device validation of dual-app hybrid playback is still in progress.
 
