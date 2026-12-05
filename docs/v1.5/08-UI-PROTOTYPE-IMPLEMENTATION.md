@@ -1,25 +1,23 @@
 # Live2Motion v1.5.0 Beta — Conversion and UI Integration
 
 **Branch:** `beta/v1.5.0`  
-**Stable baseline:** `main` / v1.2.0 (unchanged)  
-**Status:** Google-first integration pass; real-device validation remains required.
+**Stable baseline:** v1.5.0-beta on `main`  
+**Status:** dual-compatible Google + Samsung packaging; real-device validation remains required.
 
 ## Product priority
 
-1. Google Photos-compatible Motion Photo 1.0 is the default output.
-2. Preserve real supported iPhone HDR as Ultra HDR when the source gain map is validated and the complete encoder path succeeds.
-3. If HDR is absent, unsupported, invalid, or the HDR encoder cannot complete, create a standard SDR Motion Photo instead when the source image has a decodable SDR rendition.
-4. Samsung Gallery support is an optional experimental profile. It uses the separate SEF/legacy-metadata layout and is not the default Google-standard output.
+1. The default output is one JPEG intended to play in both Google Photos and Samsung Gallery.
+2. Google legacy MicroVideo XMP points to the embedded MP4; the same MP4 is indexed by Samsung's SEF trailer.
+3. HDR preservation is optional. Validated supported sources may become Ultra HDR; disabled, unsupported, or failed HDR produces SDR output.
 
 SDR input is a normal supported case, not an error. No HDR is manufactured from an SDR-only image. When a usable SDR rendition cannot be decoded, conversion fails safely and leaves the source pair in place.
 
-## Google Motion Photo output
+## Dual-compatible Motion Photo output
 
-- SDR profile: JPEG Primary item followed by a terminal MP4 MotionPhoto item.
-- Ultra HDR profile: Ultra HDR JPEG Primary, embedded GainMap semantic, then terminal MP4 MotionPhoto item.
-- Current Camera MotionPhoto and GContainer metadata are used for Google-standard output.
-- Legacy `MicroVideoOffset` metadata is not used in the strict Google Motion Photo 1.0 path.
-- The MP4 item is terminal; no Samsung SEF footer is appended to the Google-standard file.
+- A single JPEG contains the still, one MP4 video stream, and Samsung's SEF footer.
+- Google Camera XMP includes both MotionPhoto and legacy MicroVideo offset metadata.
+- The offset accounts for the Samsung SEF bytes after the MP4; the Samsung directory points back to the same video payload.
+- This restores the legacy cross-vendor layout tested in v1.2.0, not a strict terminal-video-only Motion Photo 1.0 file.
 - Writers stage, re-read and structurally verify output before publishing the final filename.
 
 ## HDR fallback rules
@@ -34,7 +32,8 @@ SDR input is a normal supported case, not an error. No HDR is manufactured from 
 
 The interface has two workspaces: **Convert** and **Activity**. The established pure-black, charcoal and champagne-gold palette is retained. The conversion screen focuses on source/output folders, automatic HDR-to-SDR handling, and two opt-in controls.
 
-- Samsung SEF compatibility is off by default.
+- Dual Google Photos + Samsung Gallery packaging is always enabled by default.
+- The optional HDR-preservation checkbox can be disabled to force SDR output.
 - Original-file archiving is off by default; originals stay in the source folder unless the user enables archiving.
 - Activity retains the progress display, queue report and worker log.
 
@@ -42,8 +41,8 @@ The interface has two workspaces: **Convert** and **Activity**. The established 
 
 - Unit and integration suites must pass on the beta branch.
 - Test a real SDR iPhone Live Photo and a real Apple HDR Live Photo through the packaged Windows build.
-- Confirm both still display and motion playback in Google Photos on a real Android device.
-- Confirm Ultra HDR rendering on an HDR-capable Android device; ordinary SDR viewers must still display the base image.
-- Test the Samsung experimental profile separately in Samsung Gallery. Do not infer Google compatibility from a Samsung-only result.
+- Confirm the same output file displays and plays motion in both Google Photos and Samsung Gallery on real devices.
+- Confirm Ultra HDR rendering when enabled and test the forced-SDR option.
+- Do not claim universal compatibility until both apps have been tested with the same files.
 
-The previous v1.2.0 release and `main` branch remain unchanged. This document describes beta implementation, not a public release claim.
+This v1.5.1-beta update restores the v1.2.0-style dual-compatible packaging path. Real-device validation remains required.
