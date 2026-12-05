@@ -8,8 +8,8 @@ Live2Motion pairs a still image (such as `.HEIC`, `.HEIF`, `.JPG`, or `.JPEG`) w
 
 - Windows desktop GUI with a Pantone-inspired, liquid-glass-inspired visual style
 - Converts HEIC/HEIF Live Photo stills to JPEG
-- Embeds the original video in the JPEG with Motion Photo metadata
-- Optional Samsung Gallery compatibility metadata
+- Embeds the original video in one JPEG with Google Photos and Samsung Gallery compatibility metadata
+- Optional HDR preservation for supported iPhone Live Photos, with SDR fallback
 - Optional H.264 video re-encoding
 - Parallel batch processing
 - Verifies the finished Motion Photo before archiving the source pair
