@@ -102,7 +102,7 @@ jobs:
         run: |
           Copy-Item README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
           New-Item -ItemType Directory -Force ".\release" | Out-Null
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "main" -or $env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.0-beta" } else { "v1.2.0" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "main" -or $env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.1-beta" } else { "v1.2.0" }
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
 
       - name: Upload workflow artifact
@@ -114,15 +114,15 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Build Live2Motion v1.2.0 portable release' || github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release'))
+        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Build Live2Motion v1.2.0 portable release' || github.event.head_commit.message == 'Prepare Live2Motion v1.5.1-beta pre-release'))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release' && 'v1.5.0-beta' || 'v1.2.0') }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.1-beta pre-release' && 'v1.5.1-beta' || 'v1.2.0') }}
           target_commitish: ${{ github.sha }}
-          name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release' && 'v1.5.0-beta' || 'v1.2.0') }}
-          prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release' }}
+          name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.1-beta pre-release' && 'v1.5.1-beta' || 'v1.2.0') }}
+          prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.1-beta pre-release' }}
           generate_release_notes: true
-          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.0-beta pre-release') && 'Beta pre-release. Google Photos Motion Photo 1.0 is the default; supported HDR preservation and SDR fallback are included. Real-device validation is still required.' || '' }}
+          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.1-beta pre-release') && 'Beta pre-release. Dual-compatible Google Photos and Samsung Gallery Motion Photo packaging is the default. HDR preservation is optional with SDR fallback. Real-device validation is still required.' || '' }}
           overwrite_files: true
           files: release/*.zip
         env:
