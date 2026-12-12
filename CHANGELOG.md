@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.5.2-beta
+
+### Changed
+- Make strict Google Motion Photo 1.0 the default output, with the MP4 as the terminal item and no Samsung SEF footer.
+- Make SDR Motion Photo conversion the default so motion playback is prioritised over Ultra HDR.
+- Move Samsung SEF packaging and Ultra HDR preservation to explicit opt-in settings.
+- Update the GUI to describe Google Photos as the primary target and persist both optional settings.
+
+### Added
+- Add regression tests for Google-only SDR defaults, workflow defaults, and opt-in Samsung packaging.
+
+### Validation
+- Automated tests and the Windows release build are required before publishing this beta.
+- Real-device Google Photos playback remains the acceptance test; Samsung and Ultra HDR require separate checks.
+
+
 ## v1.5.1-beta
 
 ### Fixed
