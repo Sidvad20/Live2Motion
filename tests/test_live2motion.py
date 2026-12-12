@@ -167,7 +167,7 @@ class HdrOptionTests(unittest.TestCase):
             root = Path(td)
             photo = root / "IMG_1002.HEIC"
             mov = root / "IMG_1002.MOV"
-            output = root / "MVIMG_IMG_1002MP.jpg"
+            output = root / "IMG_1002MP.jpg"
             photo.write_bytes(b"source-heic-fixture")
             mov.write_bytes(b"source-mov-fixture")
             with mock.patch("live2motion_hdr.probe_image", side_effect=AssertionError("HDR probe must be skipped")), \
@@ -261,7 +261,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
             remux.assert_called_once_with(mov, False)
             writer.assert_called_once()
 
-    def test_hdr_default_samsung_profile_uses_hybrid_writer(self):
+    def test_opt_in_hdr_and_samsung_profile_uses_hybrid_writer(self):
         from types import SimpleNamespace
         import tempfile
 
