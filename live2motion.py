@@ -211,7 +211,7 @@ def convert(
     preserve_hdr: bool = False,
     return_details: bool = False,
 ):
-    """Convert a Live Photo to Google Motion Photo 1.0, preserving valid HDR when possible."""
+    """Create a strict Google Motion Photo 1.0 by default; HDR and Samsung SEF are opt-in."""
     from live2motion_hdr import probe_image
 
     photo, mov, out = Path(photo), Path(mov), Path(out)
