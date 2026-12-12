@@ -133,7 +133,7 @@ record = make_record
 def write_reports(out_root, source_root, records):
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "schema_version": 3, "app_version": "1.5.1-beta",
+        "schema_version": 4, "app_version": "1.5.2-beta",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "source_root": str(source_root), "output_root": str(out_root), "records": records,
     }
@@ -190,8 +190,9 @@ def main():
     compatibility = parser.add_mutually_exclusive_group()
     compatibility.add_argument("--samsung", action="store_true", help="Use the experimental Samsung SEF compatibility profile.")
     compatibility.add_argument("--no-samsung", action="store_false", dest="samsung", help=argparse.SUPPRESS)
-    parser.set_defaults(samsung=True, preserve_hdr=True, archive_originals=False)
-    parser.add_argument("--no-hdr", action="store_false", dest="preserve_hdr", help="Disable HDR preservation and produce SDR Motion Photos.")
+    parser.add_argument("--preserve-hdr", action="store_true", dest="preserve_hdr", help="Try supported HDR preservation; Google SDR Motion Photo is the default.")
+    parser.add_argument("--no-hdr", action="store_false", dest="preserve_hdr", help=argparse.SUPPRESS)
+    parser.set_defaults(samsung=False, preserve_hdr=False, archive_originals=False)
     archive = parser.add_mutually_exclusive_group()
     archive.add_argument("--archive-originals", action="store_true", dest="archive_originals", help="archive originals only after verified conversion")
     archive.add_argument("--keep-originals", action="store_false", dest="archive_originals", help=argparse.SUPPRESS)
