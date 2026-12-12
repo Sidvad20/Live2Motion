@@ -119,7 +119,7 @@ class ConverterSafetyTests(unittest.TestCase):
                  mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
                 result = l2m.convert(
                     photo, mov, output, h264=False, samsung=False,
-                    return_details=True,
+                    preserve_hdr=True, return_details=True,
                 )
 
             self.assertTrue(Path(result["output"]).is_file())
@@ -136,7 +136,7 @@ class ConverterSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             photo, mov = root / "IMG_SDR.HEIC", root / "IMG_SDR.MOV"
-            output = root / "Motion_Photos" / "MVIMG_IMG_SDRMP.jpg"
+            output = root / "Motion_Photos" / "IMG_SDRMP.jpg"
             photo.write_bytes(b"ordinary-heic-fixture")
             mov.write_bytes(b"ordinary-mov-fixture")
             detected = SimpleNamespace(
@@ -144,24 +144,25 @@ class ConverterSafetyTests(unittest.TestCase):
                 hdr_validated=False,
                 kind="SDR_HEIC",
             )
-            with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
+            with mock.patch("live2motion_hdr.probe_image", side_effect=AssertionError("HDR probe must be skipped by default")), \
                  mock.patch.object(l2m, "mov_to_mp4", return_value=simple_mp4()), \
                  mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
                 result = l2m.convert(
                     photo, mov, output, h264=False, return_details=True
                 )
 
-            self.assertEqual(result["profile"], "dual_google_samsung_sdr")
+            self.assertEqual(result["profile"], "google_motion_photo_1.0_sdr")
             self.assertEqual(result["image_mode"], "SDR")
-            self.assertEqual(result["hdr_warning"], "")
+            self.assertIn("disabled", result["hdr_warning"])
             data = Path(result["output"]).read_bytes()
-            self.assertIn(b"MicroVideoOffset", data)
-            self.assertTrue(data.endswith(b"SEFT"))
-            l2m.verify(data, samsung=True)
+            self.assertNotIn(b"SEFT", data)
+            self.assertNotIn(b'MicroVideoOffset="', data)
+            verified = verify_motion_photo(data)
+            self.assertEqual(verified["item_semantics"], ["Primary", "MotionPhoto"])
 
 
 class HdrOptionTests(unittest.TestCase):
-    def test_no_hdr_option_skips_hdr_probe_and_still_uses_dual_sdr_output(self):
+    def test_hdr_is_off_by_default_and_still_creates_google_sdr_motion_photo(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             photo = root / "IMG_1002.HEIC"
@@ -173,11 +174,32 @@ class HdrOptionTests(unittest.TestCase):
                  mock.patch.object(l2m, "mov_to_mp4", return_value=simple_mp4()), \
                  mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
                 result = l2m.convert(
-                    photo, mov, output, h264=False, preserve_hdr=False,
+                    photo, mov, output, h264=False,
                     return_details=True,
                 )
             self.assertEqual(result["image_mode"], "SDR")
             self.assertIn("disabled", result["hdr_warning"])
+            from live2motion_motion_photo import verify_motion_photo
+            verified = verify_motion_photo(output.read_bytes())
+            self.assertEqual(verified["item_semantics"], ["Primary", "MotionPhoto"])
+
+
+    def test_samsung_sef_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            photo = root / "IMG_SAMSUNG.HEIC"
+            mov = root / "IMG_SAMSUNG.MOV"
+            output = root / "MVIMG_IMG_SAMSUNGMP.jpg"
+            photo.write_bytes(b"source-heic-fixture")
+            mov.write_bytes(b"source-mov-fixture")
+            with mock.patch("live2motion_hdr.probe_image", side_effect=AssertionError("HDR probe must be skipped")), \
+                 mock.patch.object(l2m, "mov_to_mp4", return_value=simple_mp4()), \
+                 mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
+                result = l2m.convert(
+                    photo, mov, output, h264=False, samsung=True,
+                    return_details=True,
+                )
+            self.assertEqual(result["profile"], "dual_google_samsung_sdr")
             l2m.verify(output.read_bytes(), samsung=True)
 
 
@@ -230,7 +252,9 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                             side_effect=fake_encode), \
                  mock.patch("live2motion_motion_photo.write_ultrahdr_motion_photo",
                             side_effect=fake_write) as writer:
-                result = l2m.convert(photo, mov, requested_output, h264=False, samsung=False)
+                result = l2m.convert(photo, mov, requested_output, h264=False, samsung=False,
+                    preserve_hdr=True,
+                )
 
             self.assertEqual(result, expected_output)
             self.assertTrue(result.is_file())
@@ -281,7 +305,9 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                             side_effect=fake_encode), \
                  mock.patch("live2motion_motion_photo.write_ultrahdr_hybrid_motion_photo",
                             side_effect=fake_write) as writer:
-                result = l2m.convert(photo, mov, requested_output, h264=False, samsung=True)
+                result = l2m.convert(photo, mov, requested_output, h264=False, samsung=True,
+                    preserve_hdr=True,
+                )
 
             self.assertTrue(result.name.startswith("MV"))
             self.assertTrue(result.stem.endswith("MP"))
@@ -309,7 +335,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                  mock.patch.object(l2m, "to_jpeg_bytes", return_value=simple_sdr_jpeg()):
                 result = l2m.convert(
                     photo, mov, output, h264=False, samsung=False,
-                    return_details=True,
+                    preserve_hdr=True, return_details=True,
                 )
 
             self.assertEqual(result["image_mode"], "SDR")
@@ -376,7 +402,7 @@ class WorkflowTests(unittest.TestCase):
             record = workflow.record("pair", status="planned", message="Ready")
             workflow.write_reports(out, Path(td) / "source", [record])
             manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["app_version"], "1.5.1-beta")
+            self.assertEqual(manifest["app_version"], "1.5.2-beta")
             self.assertTrue((out / "conversion_report.csv").is_file())
 
 
