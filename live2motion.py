@@ -206,9 +206,9 @@ def convert(
     mov: Path,
     out: Path,
     h264: bool,
-    samsung: bool = True,
+    samsung: bool = False,
     *,
-    preserve_hdr: bool = True,
+    preserve_hdr: bool = False,
     return_details: bool = False,
 ):
     """Convert a Live Photo to Google Motion Photo 1.0, preserving valid HDR when possible."""
@@ -363,7 +363,7 @@ def convert(
 
 def _job(args):
     photo, mov, out, h264, samsung, *options = args
-    preserve_hdr = options[0] if options else True
+    preserve_hdr = options[0] if options else False
     try:
         details = convert(
             photo, mov, out, h264, samsung,
@@ -400,7 +400,7 @@ def scan(folder: Path, exclude: Path):
 
 
 def out_names(
-    pairs, root: Path, out_dir: Path, prefix: str, flat: bool, *, samsung: bool = True
+    pairs, root: Path, out_dir: Path, prefix: str, flat: bool, *, samsung: bool = False
 ):
     """Choose an MP-suffixed filename for the selected compatibility profile."""
     from live2motion_motion_photo import (
@@ -441,7 +441,9 @@ def main():
     ap.add_argument("--flat", action="store_true")
     ap.add_argument("--prefix", default="")
     ap.add_argument("--h264", action="store_true")
-    ap.add_argument("--no-samsung", action="store_true")
+    ap.add_argument("--samsung", action="store_true")
+    ap.add_argument("--no-samsung", action="store_false", dest="samsung", help=argparse.SUPPRESS)
+    ap.set_defaults(samsung=False)
     ap.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)   # machine-readable progress
     a = ap.parse_args()
 
@@ -471,7 +473,7 @@ def main():
             except OSError:
                 pass
 
-    jobs = [(p, m, o, a.h264, not a.no_samsung) for p, m, o in out_names(pairs, root, out_dir, a.prefix, a.flat)]
+    jobs = [(p, m, o, a.h264, a.samsung) for p, m, o in out_names(pairs, root, out_dir, a.prefix, a.flat, samsung=a.samsung)]
     todo = [j for j in jobs if not looks_complete(j[2])]
     print(f"{len(jobs)} pairs found, {len(jobs) - len(todo)} already done, {len(todo)} to convert "
           f"using {a.workers} workers", flush=True)
