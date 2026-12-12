@@ -34,15 +34,19 @@ class App(tk.Tk):
             s["archive_originals"] = False
             s["settings_version"] = 2
         if int(s.get("settings_version", 0) or 0) < 3:
-            # Restore the v1.2-tested cross-vendor output layout.
             s["samsung"] = True
             s["preserve_hdr"] = True
             s["settings_version"] = 3
+        if int(s.get("settings_version", 0) or 0) < 4:
+            # Google Photos Motion Photo playback is now the primary output.
+            s["samsung"] = False
+            s["preserve_hdr"] = False
+            s["settings_version"] = 4
         self.input_path = tk.StringVar(value=s.get("input", ""))
         self.output_path = tk.StringVar(value=s.get("output", str(Path.home() / "motion_photos")))
         self.h264 = tk.BooleanVar(value=s.get("h264", False))
-        self.samsung = tk.BooleanVar(value=True)
-        self.preserve_hdr = tk.BooleanVar(value=s.get("preserve_hdr", True))
+        self.samsung = tk.BooleanVar(value=s.get("samsung", False))
+        self.preserve_hdr = tk.BooleanVar(value=s.get("preserve_hdr", False))
         self.keep_structure = tk.BooleanVar(value=s.get("keep_structure", True))
         self.archive_originals = tk.BooleanVar(value=s.get("archive_originals", False))
         self.dry_run = tk.BooleanVar(value=s.get("dry_run", False))
@@ -73,9 +77,9 @@ class App(tk.Tk):
     def _save(self):
         try:
             SETTINGS.write_text(json.dumps({
-                "settings_version": 3,
+                "settings_version": 4,
                 "input": self.input_path.get(), "output": self.output_path.get(),
-                "h264": self.h264.get(), "samsung": True, "preserve_hdr": self.preserve_hdr.get(),
+                "h264": self.h264.get(), "samsung": self.samsung.get(), "preserve_hdr": self.preserve_hdr.get(),
                 "keep_structure": self.keep_structure.get(),
                 "archive_originals": self.archive_originals.get(), "dry_run": self.dry_run.get(),
                 "workers": self.workers.get(), "history": self.history[-30:],
@@ -275,7 +279,7 @@ class App(tk.Tk):
             font=("Segoe UI", 22, "bold")
         ).pack(anchor="w")
         tk.Label(
-            page, text="Create Motion Photos for Google Photos and Samsung Gallery. HDR is optional; SDR fallback is automatic.",
+            page, text="Google Photos first: standard Motion Photo output by default. Samsung SEF and Ultra HDR are optional.",
             bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9)
         ).pack(anchor="w", pady=(5, 16))
 
@@ -283,11 +287,11 @@ class App(tk.Tk):
         self._folder_row(folders, "SOURCE", self.input_path, self.pick_input)
         self._folder_row(folders, "OUTPUT", self.output_path, self.pick_output)
 
-        target = self._card(page, "OUTPUT FORMAT", "Google Photos + Samsung Gallery · Dual-compatible")
+        target = self._card(page, "OUTPUT FORMAT", "Google Photos Motion Photo 1.0 · SDR-first")
         tk.Label(
             target,
-            text="One JPEG  ·  Google MicroVideo metadata + Samsung SEF trailer\n"
-                 "Optional HDR when supported; otherwise the same dual-compatible SDR format",
+            text="One JPEG  ·  Standard Google Container:Directory metadata + terminal MP4\n"
+                 "Samsung SEF and Ultra HDR are off by default; enable them only for separate compatibility tests.",
             bg=c["card"], fg=c["ink"], font=("Segoe UI", 10),
             justify="left", anchor="w"
         ).pack(fill="x")
@@ -299,7 +303,8 @@ class App(tk.Tk):
 
         options = self._card(page, "OPTIONAL", "Safety and compatibility")
         for label, variable in (
-            ("Try to preserve HDR when available (otherwise convert as SDR)", self.preserve_hdr),
+            ("Add Samsung Gallery SEF trailer (secondary; may affect Google Photos recognition)", self.samsung),
+            ("Try Ultra HDR preservation (optional; SDR Motion Photo is the default)", self.preserve_hdr),
             ("Archive originals after verified conversion", self.archive_originals),
             ("Scan only — do not convert", self.dry_run),
         ):
@@ -654,9 +659,10 @@ class App(tk.Tk):
             cmd = [sys.executable, "--l2m-worker", *worker_args]
         else:
             cmd = [sys.executable, str(SCRIPT), *worker_args]
-        cmd.append("--samsung")
-        if not self.preserve_hdr.get():
-            cmd.append("--no-hdr")
+        if self.samsung.get():
+            cmd.append("--samsung")
+        if self.preserve_hdr.get():
+            cmd.append("--preserve-hdr")
 
         self.cancelled = False
         self.bar.configure(value=0)
