@@ -347,6 +347,25 @@ class HdrConversionIntegrationTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_workflow_defaults_to_google_only_sdr_profile(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "source"
+            root.mkdir()
+            (root / "IMG_2001.jpg").write_bytes(b"photo")
+            (root / "IMG_2001.MOV").write_bytes(b"video")
+            out = Path(td) / "output"
+            original_out_names = workflow.converter.out_names
+            argv = ["live2motion.py", str(root), "-o", str(out), "--dry-run"]
+            with mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(workflow.converter, "out_names", wraps=original_out_names) as naming:
+                workflow.main()
+            naming.assert_called_once()
+            self.assertFalse(naming.call_args.kwargs["samsung"])
+            manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
+            pair = next(item for item in manifest["records"] if item["type"] == "pair")
+            self.assertTrue(pair["output"].endswith("IMG_2001MP.jpg"))
+            self.assertNotIn("MVIMG_", pair["output"])
+
     def test_dry_run_does_not_convert_or_move_originals(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "source"
