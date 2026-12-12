@@ -8,8 +8,9 @@ Live2Motion pairs a still image (such as `.HEIC`, `.HEIF`, `.JPG`, or `.JPEG`) w
 
 - Windows desktop GUI with a Pantone-inspired, liquid-glass-inspired visual style
 - Converts HEIC/HEIF Live Photo stills to JPEG
-- Embeds the original video in one JPEG with Google Photos and Samsung Gallery compatibility metadata
-- Optional HDR preservation for supported iPhone Live Photos, with SDR fallback
+- Writes a standards-based Google Motion Photo 1.0 JPEG by default, with the MP4 as the terminal item
+- Keeps SDR Motion Photo playback as the default; supported Ultra HDR preservation is an explicit opt-in
+- Offers Samsung Gallery SEF metadata as a secondary opt-in profile, since bytes after the MP4 may reduce Google Photos consistency
 - Optional H.264 video re-encoding
 - Parallel batch processing
 - Verifies the finished Motion Photo before archiving the source pair
@@ -88,7 +89,8 @@ python live2motion.py "D:\Photos\iPhoneExport" -o "D:\Photos\Live2Motion_Output"
 | `-j N` | Number of parallel workers |
 | `--flat` | Write generated Motion Photos in one folder instead of mirroring source subfolders |
 | `--prefix TEXT` | Add a prefix to generated filenames |
-| `--no-samsung` | Skip Samsung compatibility metadata |
+| `--samsung` | Add the optional Samsung Gallery SEF trailer (secondary compatibility; may affect Google Photos recognition) |
+| `--preserve-hdr` | Try supported Ultra HDR preservation; disabled by default so standard SDR Motion Photo playback stays the priority |
 | `--h264` | Re-encode video to H.264 for compatibility |
 | `--keep-originals` | Do not archive original pairs after successful conversion |
 | `--dry-run` | Scan and report without converting or moving source files |
@@ -115,6 +117,7 @@ Edited or renamed exports are paired by their actual filename stem. Files withou
 - Failed and unmatched source files remain in the source folder.
 - Existing output/archive files are not silently overwritten; conflicting names receive a numeric suffix.
 - Test a small batch before converting a large library.
+- Google Photos Motion Photo 1.0 SDR output is the primary compatibility target. Samsung SEF and Ultra HDR are opt-in profiles and require separate real-device validation.
 - Gallery compatibility can vary by Android device and app version; verify a few results on your phone first.
 - This project is not affiliated with Apple, Google, or Samsung.
 
