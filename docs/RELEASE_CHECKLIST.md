@@ -6,6 +6,8 @@
 - [ ] Packaged runtime / FFmpeg smoke test passes
 - [ ] Actual Windows GUI startup smoke test passes
 - [ ] Portable ZIP artifact is created
+- [ ] ZIP contains `licenses/` with GPL-2.0, GPL-3.0, LGPL-3.0, python, pillow, pillow-heif, numpy, imageio-ffmpeg, pyinstaller and libultrahdr licence files
+- [ ] `THIRD_PARTY_NOTICES.md` matches the bundled component versions (FFmpeg, pillow-heif and its libraries, numpy, Python)
 
 ## File workflow checks
 - [ ] Successful conversion produces a verified Motion Photo in `Motion_Photos`
@@ -18,8 +20,8 @@
 
 ## Manual device validation
 - [ ] Test a small real iPhone Live Photo batch
-- [ ] Verify motion playback in Samsung Gallery on the target Android device
-- [ ] Verify at least one result in Google Photos if available
+- [ ] Verify motion playback in Google Photos on the target Android device (primary acceptance test)
+- [ ] If shipping Samsung SEF or Ultra HDR changes, verify those opt-in profiles separately in Samsung Gallery
 - [ ] Review the archive and reports before deleting any separate backup
 
 ## Publishing
