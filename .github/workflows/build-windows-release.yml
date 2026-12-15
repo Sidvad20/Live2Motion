@@ -116,15 +116,15 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Build Live2Motion v1.2.0 portable release' || github.event.head_commit.message == 'Prepare Live2Motion v1.5.2-beta pre-release'))
+        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Build Live2Motion v1.2.0 portable release' || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release')))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.2-beta pre-release' && 'v1.5.2-beta' || 'v1.2.0') }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release') && 'v1.5.3-beta' || 'v1.2.0') }}
           target_commitish: ${{ github.sha }}
-          name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (github.event.head_commit.message == 'Prepare Live2Motion v1.5.2-beta pre-release' && 'v1.5.2-beta' || 'v1.2.0') }}
-          prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.2-beta pre-release' }}
+          name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release') && 'v1.5.3-beta' || 'v1.2.0') }}
+          prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release') }}
           generate_release_notes: true
-          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || github.event.head_commit.message == 'Prepare Live2Motion v1.5.2-beta pre-release') && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required.' || '' }}
+          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release')) && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required.' || '' }}
           overwrite_files: true
           files: release/*.zip
         env:
