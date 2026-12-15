@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.5.3-beta
+
+### Fixed
+- Complete the third-party notices for the portable Windows package: GPL/LGPL components (FFmpeg, x265, libheif, libde265), a written source offer, and the Python runtime, Pillow, numpy and PyInstaller licences.
+- Ship full GPL-2.0, GPL-3.0 and LGPL-3.0 texts and each bundled package's licence files in the package's `licenses/` folder.
+- Correct the README: archiving originals is off by default, and the CLI opt-in is `--archive-originals`.
+- Remove the duplicated banner from `FFmpeg-BUILD-INFO.txt`.
+
+### Notes
+- No conversion changes from v1.5.2-beta; this release replaces its package with complete licence files.
+
+
 ## v1.5.2-beta
 
 ### Changed

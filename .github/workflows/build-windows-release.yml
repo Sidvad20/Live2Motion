@@ -82,9 +82,8 @@ jobs:
         shell: pwsh
         run: |
           $ffmpeg = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
-          & $ffmpeg -version 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Encoding utf8
-          & $ffmpeg -L 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt" -Encoding utf8
-          & $ffmpeg -buildconf 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Append -Encoding utf8
+          & $ffmpeg -hide_banner -L 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt" -Encoding utf8
+          & $ffmpeg -buildconf 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Encoding utf8
 
       - name: Add Ultra HDR upstream license notices
         shell: pwsh
@@ -97,12 +96,15 @@ jobs:
           Copy-Item "$uhdr\adobe-hdr-gain-map-license\NOTICE" "$licenseDir\adobe-hdr-gain-map-license\"
           if (-not (Test-Path "$licenseDir\LICENSE-APACHE")) { throw "Apache licence notice missing from Ultra HDR bundle." }
 
+      - name: Add third-party licence texts
+        run: python packaging/collect_licenses.py dist/Live2Motion/licenses
+
       - name: Add documentation and license notices
         shell: pwsh
         run: |
           Copy-Item README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
           New-Item -ItemType Directory -Force ".\release" | Out-Null
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "main" -or $env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.2-beta" } else { "v1.2.0" }
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "main" -or $env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.3-beta" } else { "v1.2.0" }
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
 
       - name: Upload workflow artifact

@@ -28,7 +28,7 @@ Choose an output **root** folder. Live2Motion creates this structure inside it:
 <OutputRoot>/
 ├── Motion_Photos/          # Generated Motion Photo JPEGs
 │   └── <source subfolders>/
-├── Original_Pairs/         # Successfully converted original pairs
+├── Original_Pairs/         # Successfully converted original pairs (only when archiving is on)
 │   └── <source subfolders>/
 │       ├── IMG_1234.HEIC
 │       └── IMG_1234.MOV
@@ -37,7 +37,7 @@ Choose an output **root** folder. Live2Motion creates this structure inside it:
 └── unpaired.txt            # Created when files are unmatched or a conversion/archive fails
 ```
 
-The GUI enables **Archive original HEIC + MOV after verified conversion** by default. Both original files are copied to a temporary staging location and checked before the source copies are removed. If conversion fails, the pair stays untouched in the source folder. If archiving fails, the Motion Photo remains safe and the originals are retained wherever possible with the problem recorded in the report.
+Archiving is off by default, so originals stay in the source folder. Turn on **Archive originals only after verified conversion** in the GUI, or pass `--archive-originals` on the command line, to move successful pairs into `Original_Pairs`. When archiving is on, both original files are copied to a temporary staging location and checked before the source copies are removed. If conversion fails, the pair stays untouched in the source folder. If archiving fails, the Motion Photo remains safe and the originals are retained wherever possible with the problem recorded in the report.
 
 Unmatched photos and videos are never moved. They remain in the source folder and are listed in `unpaired.txt` and the manifest/report.
 
@@ -46,7 +46,7 @@ Unmatched photos and videos are never moved. They remain in the source folder an
 - Windows 10/11 recommended for the desktop GUI
 - Python 3.10 or newer for running from source
 - Python packages listed in `requirements.txt`
-- FFmpeg is supplied by `imageio-ffmpeg`; an existing FFmpeg on `PATH` takes priority
+- FFmpeg is supplied by `imageio-ffmpeg`; an existing FFmpeg on `PATH` takes priority, in both source runs and the portable app
 
 ## Run the portable Windows app
 
@@ -55,7 +55,7 @@ Unmatched photos and videos are never moved. They remain in the source folder an
 3. Extract the ZIP to a folder.
 4. Double-click `Live2Motion.exe`.
 
-The portable package includes its Python runtime, HEIC support, and FFmpeg. No separate Python or FFmpeg installation is required.
+The portable package includes its Python runtime, HEIC support, and FFmpeg. No separate Python or FFmpeg installation is required. If an `ffmpeg` executable is already on your `PATH`, the app uses that one instead of the bundled copy.
 
 ## Run from source
 
@@ -75,7 +75,7 @@ python live2motion_gui.py
 
 Choose the folder containing your iPhone Live Photo pairs. The GUI suggests a sibling output root named `<source-folder>_MotionPhotos`. The output root contains separate `Motion_Photos` and `Original_Pairs` folders. Review the destination and archive preference before starting.
 
-Use **Dry run** to scan the source and create/update the reports without converting or moving source files. Turn off the archive preference to keep all originals in the source folder.
+Use **Dry run** to scan the source and create/update the reports without converting or moving source files. Leave the archive preference off to keep all originals in the source folder.
 
 ## Command-line usage
 
@@ -92,7 +92,7 @@ python live2motion.py "D:\Photos\iPhoneExport" -o "D:\Photos\Live2Motion_Output"
 | `--samsung` | Add the optional Samsung Gallery SEF trailer (secondary compatibility; may affect Google Photos recognition) |
 | `--preserve-hdr` | Try supported Ultra HDR preservation; disabled by default so standard SDR Motion Photo playback stays the priority |
 | `--h264` | Re-encode video to H.264 for compatibility |
-| `--keep-originals` | Do not archive original pairs after successful conversion |
+| `--archive-originals` | Move original pairs into `Original_Pairs` after the Motion Photo passes verification; off by default, so originals stay in the source folder |
 | `--dry-run` | Scan and report without converting or moving source files |
 | `--gui` | Emit GUI-oriented progress messages |
 
@@ -130,4 +130,6 @@ python -m unittest discover -s tests -v
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Live2Motion's source code is MIT-licensed. See [LICENSE](LICENSE).
+
+The portable Windows package bundles third-party components, including FFmpeg, x265, libheif and libde265, under GPL and LGPL licences. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details, source code locations and the written source offer.

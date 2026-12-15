@@ -421,7 +421,7 @@ class WorkflowTests(unittest.TestCase):
             record = workflow.record("pair", status="planned", message="Ready")
             workflow.write_reports(out, Path(td) / "source", [record])
             manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["app_version"], "1.5.2-beta")
+            self.assertEqual(manifest["app_version"], "1.5.3-beta")
             self.assertTrue((out / "conversion_report.csv").is_file())
 
 
