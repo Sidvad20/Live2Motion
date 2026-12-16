@@ -15,6 +15,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+APP_VERSION = "v1.5.4"
 SCRIPT = Path(__file__).with_name("live2motion.py")
 SETTINGS = Path.home() / ".live2motion_gui.json"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -128,7 +129,7 @@ class App(tk.Tk):
         footer.pack(side="bottom", fill="x")
         tk.Frame(footer, bg=c["line"], height=1).pack(fill="x", pady=(0, 11))
         tk.Label(
-            footer, text="v1.5.0  ·  BETA", bg=c["card"], fg=c["accent"],
+            footer, text=APP_VERSION, bg=c["card"], fg=c["accent"],
             font=("Segoe UI", 8, "bold")
         ).pack(anchor="w")
         tk.Label(
@@ -403,13 +404,13 @@ class App(tk.Tk):
                  font=("Segoe UI", 10)).pack(anchor="w", pady=(4, 15))
         card = self._card(page, "RUNTIME", "Environment")
         details = [
-            ("Application", "Live2Motion v1.5.0 beta · UI prototype"),
+            ("Application", f"Live2Motion {APP_VERSION}"),
             ("Python", sys.version.split()[0]),
             ("Platform", platform.system() + " " + platform.release() + " · " + platform.machine()),
             ("FFmpeg", self._module_status("imageio_ffmpeg")),
             ("Pillow", self._module_status("PIL")),
             ("HEIF decoder", self._module_status("pillow_heif")),
-            ("Conversion worker", "Found" if SCRIPT.is_file() else "Missing"),
+            ("Conversion worker", "Built in" if getattr(sys, "frozen", False) else ("Found" if SCRIPT.is_file() else "Missing")),
         ]
         for label,value in details:
             row=tk.Frame(card,bg=c["card"]); row.pack(fill="x",pady=7)
