@@ -123,12 +123,35 @@ jobs:
       - name: Add third-party licence texts
         run: python packaging/collect_licenses.py dist/Live2Motion/licenses
 
+      - name: Resolve release version
+        id: rel
+        shell: pwsh
+        env:
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          # Releases are published by a main commit whose first line is
+          # "Prepare Live2Motion v<version> release" (stable, marked latest) or
+          # "Prepare Live2Motion v<version> pre-release" (pre-release), or by a v*.*.* tag.
+          $first = "$env:HEAD_MSG".Split("`n")[0].Trim()
+          $version = "dev-" + "$env:GITHUB_SHA".Substring(0, 7)
+          $publish = $false
+          $pre = $true
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME; $publish = $true; $pre = $version.Contains("-")
+          } elseif ($env:GITHUB_REF -eq "refs/heads/main" -and $first -match '^Prepare Live2Motion (v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?) (pre-)?release$') {
+            $version = $Matches[1]; $publish = $true; $pre = [bool]$Matches[2] -or $version.Contains("-")
+          }
+          Write-Host "version=$version publish=$publish prerelease=$pre"
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "publish=$($publish.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$($pre.ToString().ToLower())" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Add documentation and license notices
         shell: pwsh
         run: |
           Copy-Item README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
           New-Item -ItemType Directory -Force ".\release" | Out-Null
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "main" -or $env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.4-beta" } else { "v1.2.0" }
+          $version = "${{ steps.rel.outputs.version }}"
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
           # Single-file exe plus the same licence texts and notices as a separate download.
           Copy-Item ".\dist-onefile\Live2Motion.exe" ".\release\Live2Motion-Windows-x64-$version.exe"
@@ -149,15 +172,16 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release asset
-        if: startsWith(github.ref, 'refs/tags/') || (github.ref == 'refs/heads/main' && (github.event.head_commit.message == 'Build Live2Motion v1.2.0 portable release' || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.4-beta pre-release')))
+        if: steps.rel.outputs.publish == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.4-beta pre-release') && 'v1.5.4-beta' || 'v1.2.0') }}
+          tag_name: ${{ steps.rel.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.4-beta pre-release') && 'v1.5.4-beta' || 'v1.2.0') }}
-          prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.4-beta pre-release') }}
+          name: Live2Motion ${{ steps.rel.outputs.version }}
+          prerelease: ${{ steps.rel.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.rel.outputs.prerelease == 'true' && 'false' || 'true' }}
           generate_release_notes: true
-          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.4-beta pre-release')) && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required. Download the ZIP for the portable folder build, or the single .exe to run without extracting (it starts a few seconds slower); the -licenses.zip holds the third-party licence texts for the single exe.' || '' }}
+          body: ${{ steps.rel.outputs.prerelease == 'true' && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required. Download the ZIP for the portable folder build, or the single .exe to run without extracting (it starts a few seconds slower); the -licenses.zip holds the third-party licence texts for the single exe.' || 'Stable release. Converts iPhone Live Photos (HEIC/JPG + MOV) into Google Motion Photos on Windows, entirely on your PC. Strict Google Motion Photo 1.0 SDR output is the default; Samsung SEF and Ultra HDR are opt-in. Download the single .exe to run without extracting (it starts a few seconds slower), or the ZIP for the portable folder build. The -licenses.zip holds the third-party licence texts for the single exe. See CHANGELOG.md for details.' }}
           overwrite_files: true
           files: |
             release/*.zip

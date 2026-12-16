@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.5.4
+
+First stable release of Live2Motion 1.5, built from the same conversion code as v1.5.4-beta.
+
+### Highlights since v1.2.0
+- Strict Google Motion Photo 1.0 SDR output is the default, with Samsung SEF and Ultra HDR as opt-in profiles.
+- Originals are kept unless archiving is turned on.
+- Single-file Windows exe next to the portable ZIP.
+- Complete third-party licence texts and notices in every download.
+
+### Fixed
+- The app's sidebar and Diagnostics page now show the real version instead of "v1.5.0 beta · UI prototype".
+- Diagnostics no longer reports the conversion worker as "Missing" in the packaged app, where it is built in.
+
+### Changed
+- The release workflow reads the version from the "Prepare Live2Motion v<version> release" commit, so stable releases are published as latest and need no workflow edit per release.
+
+
 ## v1.5.4-beta
 
 ### Added
