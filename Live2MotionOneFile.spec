@@ -4,7 +4,7 @@
 # bridge), packed into one self-extracting executable. It unpacks to a temp
 # folder on each launch, so it starts slower than the portable folder build.
 # Built only by .github/workflows/build-windows-delta.yml; never published as
-# a release asset.
+# a beta release asset; delta runs go to their own labelled pre-release.
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 

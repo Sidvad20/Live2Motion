@@ -1,8 +1,10 @@
 name: Build one-file Windows delta (test only)
 
 # Test builds of a single self-contained Live2Motion-delta.exe.
-# This workflow never creates a GitHub Release or tag. The exe and its licence
-# bundle are uploaded only as a workflow artifact, kept for 14 days.
+# Each run uploads a workflow artifact and publishes a GitHub pre-release
+# tagged delta-v<base>.<run>, clearly labelled as a test build. The tag does not
+# match the beta workflow's v*.*.* pattern, is never marked latest, and the
+# beta release workflow is not involved.
 on:
   workflow_dispatch:
   push:
@@ -15,7 +17,7 @@ on:
       - ".github/workflows/build-windows-delta.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   DELTA_BASE_VERSION: v1.5.3
@@ -112,6 +114,7 @@ jobs:
             "SHA-256: $((Get-FileHash .\delta\Live2Motion-delta.exe -Algorithm SHA256).Hash)"
           ) | Out-File ".\delta\DELTA-BUILD-INFO.txt" -Encoding utf8
           "DELTA_LABEL=$label" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "DELTA_TAG=delta-$env:DELTA_BASE_VERSION.$env:GITHUB_RUN_NUMBER" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem .\delta | Format-Table Name, Length
 
       - name: Upload delta artifact
@@ -121,3 +124,26 @@ jobs:
           path: delta/*
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish delta test pre-release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.DELTA_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: Live2Motion ${{ env.DELTA_LABEL }} (DELTA test build, not beta)
+          prerelease: true
+          make_latest: false
+          body: |
+            **Delta test build. Not a beta release.** For testing the single-file executable only.
+
+            - `Live2Motion-delta.exe` runs by itself, no install or extra folder needed. It unpacks itself on each launch, so the window takes a few seconds to appear. Windows SmartScreen may warn because the exe is not signed.
+            - `Live2Motion-delta-licenses.zip` holds the third-party licence texts and notices (FFmpeg, pillow-heif, Pillow, numpy, PyInstaller, libultrahdr) and is distributed with the exe.
+            - `DELTA-BUILD-INFO.txt` lists the commit and the exe's SHA-256.
+
+            Built from commit ${{ github.sha }}.
+          files: |
+            delta/Live2Motion-delta.exe
+            delta/Live2Motion-delta-licenses.zip
+            delta/DELTA-BUILD-INFO.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
