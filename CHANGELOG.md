@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.5.4-beta
+
+### Added
+- Ship a single-file Windows executable, `Live2Motion-Windows-x64-v1.5.4-beta.exe`, next to the portable ZIP. It contains the same app, theme, FFmpeg, HEIC support and Ultra HDR encoder, and needs no extracting. Its licence texts and notices are in the separate `-licenses.zip`.
+- Smoke-test the single-file exe in the release build (runtime self-test, a real conversion and GUI startup).
+- Add a separate delta workflow that publishes clearly labelled single-file test pre-releases, never marked latest.
+
+### Notes
+- No conversion changes from v1.5.3-beta.
+
+
 ## v1.5.3-beta
 
 ### Fixed
