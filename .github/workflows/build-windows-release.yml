@@ -78,6 +78,30 @@ jobs:
             }
           }
 
+      - name: Build single-file GUI executable
+        env:
+          L2M_ONEFILE_NAME: Live2Motion
+        run: python -m PyInstaller --noconfirm --distpath dist-onefile --workpath build/onefile Live2MotionOneFile.spec
+
+      - name: Smoke-test single-file runtime, conversion and GUI startup
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path ".\dist-onefile\Live2Motion.exe").Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--l2m-self-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Single-file runtime or FFmpeg self-test failed." }
+          python packaging/smoke_onefile_convert.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "Single-file conversion smoke test failed." }
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            Start-Sleep -Seconds 15
+            $app.Refresh()
+            if ($app.HasExited) { throw "Single-file GUI exited during startup with code $($app.ExitCode)." }
+            Write-Host "Single-file GUI startup OK."
+          }
+          finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
+          }
+
       - name: Record FFmpeg build information
         shell: pwsh
         run: |
@@ -106,12 +130,21 @@ jobs:
           New-Item -ItemType Directory -Force ".\release" | Out-Null
           $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq "main" -or $env:GITHUB_REF_NAME -eq "beta/v1.5.0") { "v1.5.3-beta" } else { "v1.2.0" }
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
+          # Single-file exe plus the same licence texts and notices as a separate download.
+          Copy-Item ".\dist-onefile\Live2Motion.exe" ".\release\Live2Motion-Windows-x64-$version.exe"
+          $lic = ".\build\onefile-licenses"
+          New-Item -ItemType Directory -Force $lic | Out-Null
+          Copy-Item -Recurse ".\dist\Live2Motion\licenses" $lic
+          Copy-Item ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt", ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt", README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $lic
+          Compress-Archive -Path "$lic\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version-licenses.zip" -CompressionLevel Optimal
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: Live2Motion-Windows-x64
-          path: release/*.zip
+          path: |
+            release/*.zip
+            release/*.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -124,8 +157,10 @@ jobs:
           name: Live2Motion ${{ github.ref_type == 'tag' && github.ref_name || (startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release') && 'v1.5.3-beta' || 'v1.2.0') }}
           prerelease: ${{ (github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release') }}
           generate_release_notes: true
-          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release')) && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required.' || '' }}
+          body: ${{ ((github.ref_type == 'tag' && contains(github.ref_name, '-')) || startsWith(github.event.head_commit.message, 'Prepare Live2Motion v1.5.3-beta pre-release')) && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required. Download the ZIP for the portable folder build, or the single .exe to run without extracting (it starts a few seconds slower); the -licenses.zip holds the third-party licence texts for the single exe.' || '' }}
           overwrite_files: true
-          files: release/*.zip
+          files: |
+            release/*.zip
+            release/*.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

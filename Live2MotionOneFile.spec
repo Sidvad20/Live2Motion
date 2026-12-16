@@ -1,10 +1,11 @@
-# PyInstaller spec for the single-file Windows x64 "delta" test build.
+# PyInstaller spec for the single-file Windows x64 build (Live2Motion in one exe).
 #
 # Same contents as Live2Motion.spec (GUI, theme, FFmpeg, pillow-heif, Ultra HDR
 # bridge), packed into one self-extracting executable. It unpacks to a temp
 # folder on each launch, so it starts slower than the portable folder build.
-# Built only by .github/workflows/build-windows-delta.yml; never published as
-# a beta release asset; delta runs go to their own labelled pre-release.
+# Built by .github/workflows/build-windows-delta.yml (delta test pre-releases)
+# and by build-windows-release.yml (beta releases, next to the portable ZIP).
+import os
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
@@ -47,7 +48,9 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="Live2Motion-delta",
+    # The delta workflow keeps the default name; the beta release workflow sets
+    # L2M_ONEFILE_NAME=Live2Motion and builds into a separate dist folder.
+    name=os.environ.get("L2M_ONEFILE_NAME", "Live2Motion-delta"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
