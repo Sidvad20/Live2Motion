@@ -57,6 +57,10 @@ Unmatched photos and videos are never moved. They remain in the source folder an
 
 The portable package includes its Python runtime, HEIC support, and FFmpeg. No separate Python or FFmpeg installation is required. If an `ffmpeg` executable is already on your `PATH`, the app uses that one instead of the bundled copy.
 
+### Single-file option
+
+Each release also offers `Live2Motion-Windows-x64-vX.Y.Z.exe`, the same app packed into one file. Download it and double-click it; nothing needs extracting. It unpacks itself to a temporary folder on every launch, so the window takes a few seconds longer to appear. The matching `Live2Motion-Windows-x64-vX.Y.Z-licenses.zip` holds the third-party licence texts and notices for it.
+
 ## Run from source
 
 1. Install [Python 3.10+](https://www.python.org/downloads/) and enable **Add Python to PATH** during setup.
