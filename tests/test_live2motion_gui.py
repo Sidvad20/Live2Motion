@@ -19,16 +19,16 @@ import live2motion_workflow
 
 
 class SettingsUpgradeTests(unittest.TestCase):
-    def test_older_settings_get_hdr_on_and_samsung_off_once(self):
+    def test_older_settings_get_hdr_on_once_and_samsung_dropped(self):
         saved = {"settings_version": 4, "samsung": True, "preserve_hdr": False,
                  "archive_originals": True, "input": "D:/Photos"}
         gui.upgrade_settings(saved)
-        self.assertEqual(saved, {"settings_version": 5, "samsung": False, "preserve_hdr": True,
+        self.assertEqual(saved, {"settings_version": 5, "preserve_hdr": True,
                                  "archive_originals": True, "input": "D:/Photos"})
 
         saved.update(samsung=True, preserve_hdr=False)      # a later choice is respected
         gui.upgrade_settings(saved)
-        self.assertTrue(saved["samsung"])
+        self.assertNotIn("samsung", saved)
         self.assertFalse(saved["preserve_hdr"])
 
 

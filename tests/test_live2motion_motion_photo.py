@@ -198,7 +198,7 @@ class MotionPhotoWriterTests(unittest.TestCase):
             entries = data.index(b"MPF\x00") + 4 + 50
             self.assertEqual(struct.unpack_from(">I", data, entries + 4)[0], gain_start)
 
-    def test_iphone_names_are_dropped_and_other_exif_kept(self):
+    def test_only_exif_that_stops_motion_is_dropped(self):
         from PIL import Image
 
         def photo_exif(make):
@@ -224,18 +224,21 @@ class MotionPhotoWriterTests(unittest.TestCase):
 
         plain = io.BytesIO()
         Image.new("RGB", (8, 8)).save(plain, "JPEG")
-        for writer, jpeg, name in (
-            (write_ultrahdr_motion_photo, fake_ultrahdr_jpeg(), "IMG_1MP.jpg"),
-            (write_ultrahdr_hybrid_motion_photo, fake_ultrahdr_jpeg(), "MVIMG_1MP.jpg"),
-            (write_sdr_motion_photo, plain.getvalue(), "IMG_1MP.jpg"),
+        for writer, jpeg, keeps_make in (
+            (write_ultrahdr_motion_photo, fake_ultrahdr_jpeg(), False),
+            (write_ultrahdr_hybrid_motion_photo, fake_ultrahdr_jpeg(), True),
+            (write_sdr_motion_photo, plain.getvalue(), False),
         ):
             with self.subTest(writer=writer.__name__):
-                payload, = write(writer, jpeg, photo_exif("Apple"), name)
-                self.assertNotIn(b"Apple", payload)
-                self.assertNotIn(b"iPhone", payload)
+                payload, = write(writer, jpeg, photo_exif("Apple"), "IMG_1MP.jpg")
+                self.assertNotIn(b"Apple iOS", payload)
                 kept = Image.Exif()
                 kept.load(payload)
-                self.assertEqual(dict(kept.get_ifd(0x8769)).keys(), {0x829A, 0x9003})
+                details = kept.get_ifd(0x8769)
+                self.assertEqual(kept.get(0x010F), "Apple" if keeps_make else None)
+                self.assertEqual(details.get(0xA433), "Apple" if keeps_make else None)
+                self.assertEqual(dict(details).keys() - {0xA433}, {0x829A, 0x9003, 0xA434})
+                self.assertEqual(kept[0x0110], "iPhone 17 Pro")
                 self.assertEqual(kept[0x0132], "2026:09:20 16:37:45")
                 self.assertEqual(kept[0x0112], 1)
                 self.assertEqual(kept.get_ifd(0x8825)[2], (18.0, 55.0, 1.5))
@@ -266,13 +269,13 @@ class MotionPhotoWriterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_ultrahdr_hybrid_motion_photo(bytes(data))
 
-    def test_hybrid_writer_requires_google_gallery_filename_prefix(self):
+    def test_hybrid_writer_requires_motion_photo_filename(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            image, video, output = root / "source.jpg", root / "v.mp4", root / "not_mvMP.jpg"
+            image, video, output = root / "source.jpg", root / "v.mp4", root / "not_motion.jpg"
             image.write_bytes(fake_ultrahdr_jpeg())
             video.write_bytes(fake_mp4())
-            with self.assertRaisesRegex(ValueError, "start with MV"):
+            with self.assertRaisesRegex(ValueError, "end with MP"):
                 write_ultrahdr_hybrid_motion_photo(image, video, output)
 
     def test_hybrid_filename_uses_mv_prefix_and_mp_suffix(self):

@@ -262,7 +262,10 @@ def convert(
     preserve_hdr: bool = False,
     return_details: bool = False,
 ):
-    """Create a strict Google Motion Photo 1.0 by default; HDR and Samsung SEF are opt-in."""
+    """Create a Motion Photo: strict Google 1.0 for SDR, Google plus Samsung data for HDR.
+
+    HDR is opt-in. samsung adds Samsung's data to SDR photos too.
+    """
     from live2motion_hdr import probe_image
 
     photo, mov, out = Path(photo), Path(mov), Path(out)
@@ -323,7 +326,6 @@ def convert(
                     hybrid_motion_photo_filename,
                     motion_photo_filename,
                     write_ultrahdr_hybrid_motion_photo,
-                    write_ultrahdr_motion_photo,
                 )
 
                 expected_name = (
@@ -350,16 +352,10 @@ def convert(
                 hdr_mp4_path = scratch / "hdr_motion_video.mp4"
                 mov_to_hdr_photo_mp4(mov, hdr_mp4_path)
 
-                if samsung:
-                    write_ultrahdr_hybrid_motion_photo(
-                        ultrahdr_path, hdr_mp4_path, out, presentation_timestamp_us=0
-                    )
-                    profile = "dual_google_samsung_ultrahdr"
-                else:
-                    write_ultrahdr_motion_photo(
-                        ultrahdr_path, hdr_mp4_path, out, presentation_timestamp_us=0
-                    )
-                    profile = "google_motion_photo_1.0_ultrahdr"
+                write_ultrahdr_hybrid_motion_photo(
+                    ultrahdr_path, hdr_mp4_path, out, presentation_timestamp_us=0
+                )
+                profile = "dual_google_samsung_ultrahdr"
 
                 base_bytes = Path(reconstruction["base_jpeg"]).read_bytes()
                 os.utime(out, (capture_time(photo, base_bytes),) * 2)

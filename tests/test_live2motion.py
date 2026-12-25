@@ -255,7 +255,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                             side_effect=fake_reconstruct), \
                  mock.patch("live2motion_ultrahdr.encode_ultrahdr_from_reconstruction",
                             side_effect=fake_encode), \
-                 mock.patch("live2motion_motion_photo.write_ultrahdr_motion_photo",
+                 mock.patch("live2motion_motion_photo.write_ultrahdr_hybrid_motion_photo",
                             side_effect=fake_write) as writer:
                 result = l2m.convert(photo, mov, requested_output, h264=False, samsung=False,
                     preserve_hdr=True,
@@ -427,9 +427,10 @@ class HdrRerunTests(unittest.TestCase):
         hevc.write_bytes(simple_mp4() + b"hvc1")
         h264.write_bytes(simple_mp4() + b"avc1")
         self.sdr.unlink()
-        for write, name, redone, flags in (
-            (write_ultrahdr_motion_photo, "IMG_1MP.jpg", "IMG_1_2MP.jpg", []),
-            (write_ultrahdr_hybrid_motion_photo, "MVIMG_IMG_1MP.jpg", "MVIMG_IMG_1_2MP.jpg", ["--samsung"]),
+        write = write_ultrahdr_hybrid_motion_photo
+        for old_write, old_video, name, redone, flags in (
+            (write_ultrahdr_motion_photo, h264, "IMG_1MP.jpg", "IMG_1_2MP.jpg", []),
+            (write, hevc, "MVIMG_IMG_1MP.jpg", "MVIMG_IMG_1_2MP.jpg", ["--samsung"]),
         ):
             with self.subTest(name=name):
                 def job(args):
@@ -438,10 +439,11 @@ class HdrRerunTests(unittest.TestCase):
                         "image_mode": "ULTRA_HDR", "hdr_requested": True, "hdr_detected": True,
                     }
 
-                write(image, hevc, self.motion / name)
+                old_write(image, old_video, self.motion / name)
                 self.run_workflow(self.base, "--preserve-hdr", *flags, job=job)
                 self.assertTrue((self.motion / redone).is_file())
                 self.run_workflow(self.base, "--preserve-hdr", *flags)
+                self.run_workflow(self.base, *flags)
 
     def test_photo_without_hdr_is_still_skipped(self):
         self.has_hdr = False
