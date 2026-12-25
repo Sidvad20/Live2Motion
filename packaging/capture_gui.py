@@ -54,11 +54,15 @@ def run(out, photos, count):
         app.update_idletasks()
         x, y, w, h = app.winfo_rootx(), app.winfo_rooty(), app.winfo_width(), app.winfo_height()
         ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(out / f"{name}.png")
-        for button in (app.main_btn, app.best_btn, app.back_btn, app.cancel_btn, app.empty_btn):
-            if button.winfo_ismapped():
-                assert button.winfo_rooty() + button.winfo_height() <= y + h, f"{name}: {button['text']} is cut off"
-                assert button.winfo_width() >= button.box[0], f"{name}: {button['text']} is squeezed"
-        print(f"{name}: {app.headline['text']} | {app.detail['text']}")
+        controls = [c for c in app.showing.controls if c.shown and c.box[0]]
+        for control in controls:
+            assert 0 <= control.x and control.x + control.box[0] <= w and control.y + control.box[1] <= h, \
+                f"{name}: {getattr(control, 'text', 'a control')} is cut off"
+            for other in controls:
+                assert other is control or not (abs(2 * (control.x - other.x) + control.box[0] - other.box[0]) < control.box[0] + other.box[0] and
+                                                abs(2 * (control.y - other.y) + control.box[1] - other.box[1]) < control.box[1] + other.box[1]), \
+                    f"{name}: two controls overlap"
+        print(f"{name}: {app.headline} | {app.detail}")
 
     def until(what, test, seconds=60):
         """Wait inside the running window, so that it keeps working meanwhile."""
@@ -68,18 +72,18 @@ def run(out, photos, count):
             yield 50
 
     def steps():
-        yield 600
+        yield 1300
         assert app.state_name == "empty"
         grab("1-start")
         app._dropped(app.tk.call("list", str(photos / "IMG_0001.JPG")))
         yield from until("photos found", lambda: app.state_name == "ready")
         yield from until("thumbnails", lambda: all(app.wall.shown[i].thumb for i in app.wall._visible()))
-        assert app.main_btn["text"] == f"Convert {count} photos", app.main_btn["text"]
+        assert app.main_btn.text == f"Convert {count} photos", app.main_btn.text
         yield 300
         grab("2-ready")
-        app.wall._point(type("Pointer", (), {"x": app.wall.left + 20, "y": 20}))
+        app.wall._pointer(type("Pointer", (), {"x": 20, "y": app.px(300)}))
         yield from until("photo playing", lambda: app.wall.clip and len(app.wall.clip.frames) > 5)
-        app.wall._point(None)
+        app.wall._pointer(None)
         app.toggle_options()
         yield 300
         grab("3-options")
@@ -88,28 +92,28 @@ def run(out, photos, count):
         app.toggle_options()
         yield 300
         grab("4-smallest")
-        app.geometry(f"{min(app.px(1120), app.winfo_screenwidth())}x{min(app.px(780), app.winfo_screenheight() - 80)}")
+        app.geometry(f"{min(app.px(1180), app.winfo_screenwidth())}x{min(app.px(780), app.winfo_screenheight() - 80)}")
         yield 700
         app.find_best()
         yield from until("best photos", lambda: app.state_name == "picks")
-        assert [Path(t.photo).stem for t in app.wall.shown] == ["IMG_0003", "IMG_0009"], app.headline["text"]
+        assert [Path(t.photo).stem for t in app.gallery.shown] == ["IMG_0003", "IMG_0009"], app.headline
         yield 300
         grab("4b-dp-photos")
-        app.wall._toggle(1)
+        app.gallery.toggle(1)
         app.save_picks()
-        yield from until("DP photo saved", lambda: app.main_btn["text"] == "Open DP photos")
+        yield from until("DP photo saved", lambda: app.save_btn.text == "Open DP photos")
         assert [p.name for p in (Path(app.output_path.get()) / "DP_Photos").iterdir()] == ["IMG_0003_DP.jpg"]
         app.show_picks("post")
         yield 300
         grab("4c-instagram-photos")
-        posts = {f"{Path(t.photo).stem}_Insta.jpg" for t in app.wall.shown}
-        assert posts, app.headline["text"]
+        posts = {f"{Path(t.photo).stem}_Insta.jpg" for t in app.gallery.shown}
+        assert posts, app.headline
         app.save_picks()
-        yield from until("Instagram photos saved", lambda: app.main_btn["text"] == "Open Instagram photos")
+        yield from until("Instagram photos saved", lambda: app.save_btn.text == "Open Instagram photos")
         assert {p.name for p in (Path(app.output_path.get()) / "Instagram_Photos").iterdir()} == posts
         app.leave_picks()
         yield 500
-        assert app.state_name == "ready" and app.main_btn["text"] == f"Convert {count} photos"
+        assert app.state_name == "ready" and app.main_btn.text == f"Convert {count} photos"
         app.start()
         yield from until("some photos done", lambda: len(app.results) >= count * .4)
         grab("5-converting")
@@ -118,7 +122,7 @@ def run(out, photos, count):
         grab("6-finish-sweep")
         yield 1500
         grab("7-finished")
-        assert app.headline["text"] == f"{count - 1} photos converted", app.headline["text"]
+        assert app.headline == f"{count - 1} photos converted", app.headline
         app.toggle_problems()
         assert len(app.wall.shown) == 1
         app.wall._open(0)
@@ -134,13 +138,13 @@ def run(out, photos, count):
         app.viewer.close()
         app.open_folder(str(photos), app.output_path.get())
         yield from until("same folder again", lambda: app.state_name == "ready")
-        assert app.main_btn["text"] == "Convert 1 photo", app.main_btn["text"]
+        assert app.main_btn.text == "Convert 1 photo", app.main_btn.text
         yield 500
         app.preserve_hdr.set(False)         # and once more without HDR, into a new folder
         app.output_path.set(str(photos) + " SDR")
         app.start()
         yield from until("finish without HDR", lambda: app.state_name == "finished", 120)
-        assert app.detail["text"] == "1 could not be converted.", app.detail["text"]
+        assert app.detail == "1 could not be converted.", app.detail
         app.on_close()
 
     script = steps()

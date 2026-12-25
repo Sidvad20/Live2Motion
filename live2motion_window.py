@@ -16,8 +16,9 @@ from tkinter import filedialog, messagebox
 
 from PIL import ImageTk
 
-from live2motion_previews import Loader
-from live2motion_wall import BLACK, GOLD, INK, MUTED, PANEL, Button, PhotoWall, Pick, Switch, Tile, Viewer, live_mark
+from live2motion_controls import BLACK, GOLD, INK, LINE, MUTED, TEXT, TITLE, Button, Note, Pill, Switch, Toggle, live_mark
+from live2motion_previews import Loader, photo_shape
+from live2motion_wall import PhotoWall, Pick, PickStage, StartScreen, Tile, Viewer
 
 SCRIPT = Path(__file__).with_name("live2motion.py")
 SETTINGS = Path.home() / ".live2motion_gui.json"
@@ -97,17 +98,17 @@ def describe_picks(kind, number, good_enough, unreadable=0):
             return "No clear faces found", "A DP needs one face, sharp and close enough to see." + missed
         if good_enough:
             return (count_of(number, "good DP photo"),
-                    "Best first, framed for the circle. Click a photo to see why, or its tick to leave it out." + missed)
+                    "Best first, framed for the circle. Untick the ones you don't want." + missed)
         headline = "Nothing stands out"
     else:
         if not number:
             return "Nothing to post here", "No photo is sharp and well lit enough." + missed
         if good_enough:
             return (f"{count_of(number, 'photo')} worth posting",
-                    "Best first, as they would look on your profile. They are saved at full size, ready for Instagram." + missed)
+                    "Best first, as they look on your profile. They are saved at full size." + missed)
         headline = "Nothing stands out"
     return headline, (f"{'This is' if number == 1 else 'These are'} the closest. "
-                      "Click a photo to see what holds it back.") + missed
+                      "Under this is what holds each one back.") + missed
 
 
 def problem_in(result):
@@ -148,7 +149,7 @@ class App(tk.Tk):
         self.scale = max(1.0, self.winfo_fpixels("1i") / 96)
         self.title("Live2Motion")
         self.configure(bg=BLACK)
-        width = min(self.px(1120), self.winfo_screenwidth() - self.px(40))
+        width = min(self.px(1180), self.winfo_screenwidth() - self.px(40))
         height = min(self.px(780), self.winfo_screenheight() - self.px(100))
         left, top = (self.winfo_screenwidth() - width) // 2, max(0, (self.winfo_screenheight() - height) // 2 - self.px(30))
         self.geometry(f"{width}x{height}+{left}+{top}")
@@ -170,6 +171,7 @@ class App(tk.Tk):
         self.by_photo = {}
         self.log_lines, self.log_view = [], None
         self.state_name = "empty"
+        self.headline = self.detail = ""
 
         # Worker threads never touch the window; they leave work here for it.
         self.inbox = queue.SimpleQueue()
@@ -183,6 +185,10 @@ class App(tk.Tk):
         else:
             self._show_empty()
         self.deiconify()
+        if self.state_name == "empty":
+            self.update_idletasks()
+            self.empty.resized()
+            self.empty.appear()
 
     def px(self, value):
         return round(value * self.scale)
@@ -209,87 +215,53 @@ class App(tk.Tk):
 
     # ---- layout
     def _build(self):
-        px, scale, edge = self.px, self.scale, self.px(32)
-        self.head = tk.Frame(self, bg=BLACK)
-        self.head.pack(fill="x", padx=edge, pady=(px(26), px(18)))
-        tools = tk.Frame(self.head, bg=BLACK)
-        tools.pack(side="right", anchor="n")
-        self.change_btn = Button(tools, "Change folder", self.pick_folder, scale=scale, quiet=True)
-        self.options_btn = Button(tools, "Options", self.toggle_options, scale=scale, quiet=True)
-        self.options_btn.pack(side="right")
-        words = tk.Frame(self.head, bg=BLACK)
-        words.pack(side="left", fill="x", expand=True)
-        self.headline = tk.Label(words, bg=BLACK, fg=INK, font=("Segoe UI Semibold", 28), anchor="w", bd=0, pady=0)
-        self.headline.pack(fill="x")
-        self.detail = tk.Label(words, bg=BLACK, fg=MUTED, font=("Segoe UI", 12), anchor="w", bd=0)
-        self.detail.pack(fill="x", pady=(px(2), 0))
-        self.detail.configure(justify="left")
-        words.bind("<Configure>", lambda e: self.detail.configure(wraplength=max(100, e.width - px(24))))
-
-        self.dock = tk.Frame(self, bg=BLACK)
-        self.dock.pack(side="bottom", fill="x")
-        self.line = tk.Canvas(self.dock, height=px(4), bg=PANEL, highlightthickness=0, bd=0)
-        self.line.pack(fill="x")
-        self.line_fill = self.line.create_rectangle(0, 0, 0, 0, fill=GOLD, width=0)
-        self.line.bind("<Configure>", lambda _e: self._draw_line())
-        row = tk.Frame(self.dock, bg=BLACK)
-        row.pack(fill="x", padx=edge, pady=px(18))
-        self.left_side, self.right_side = tk.Frame(row, bg=BLACK), tk.Frame(row, bg=BLACK)
-        self.right_side.pack(side="right")
-        self.left_side.pack(side="left", fill="x", expand=True)
-        self.hdr_switch = Switch(self.left_side, "Keep HDR", self.preserve_hdr, self._save, scale=scale)
-        self.unusual = tk.Label(self.left_side, bg=BLACK, fg=GOLD, font=("Segoe UI", 10), anchor="w")
-        self.problems_btn = Button(self.left_side, "Show problems", self.toggle_problems, scale=scale)
-        self.main_btn = Button(self.right_side, "Convert", self.start, scale=scale, main=True)
-        self.second_btn = Button(self.right_side, "Convert another folder", self.pick_folder, scale=scale)
-        self.best_btn = Button(self.right_side, "Find best photos", self.find_best, scale=scale)
-        self.cancel_btn = Button(self.right_side, "Cancel", self.cancel, scale=scale)
-        self.back_btn = Button(self.left_side, "Back to all photos", self.leave_picks, scale=scale)
-        self.tabs = {kind: Button(tools, text, lambda kind=kind: self.show_picks(kind), scale=scale)
-                     for kind, text in (("dp", "DP"), ("post", "Instagram"))}
-
+        scale = self.scale
+        moving = animations_allowed()
         self.stage = tk.Frame(self, bg=BLACK)
         self.stage.pack(fill="both", expand=True)
-        self.wall = PhotoWall(self.stage, self.loader, scale=scale, motion=animations_allowed(), on_open=self._view,
-                              on_pick=self._picks_changed)
-        self.wall_margin = {"fill": "both", "expand": True, "padx": (edge, px(20))}
-        self._build_empty()
+
+        self.empty = StartScreen(self.stage, scale=scale, motion=moving)
+        self.empty_btn = Pill(self.empty, "Choose folder", self.pick_folder, "main")
+        self.empty.dock = [self.empty_btn]
+
+        self.wall = wall = PhotoWall(self.stage, self.loader, scale=scale, motion=moving, on_open=self._view)
+        self.change_btn = Pill(wall, "Change folder", self.pick_folder)
+        self.options_btn = Pill(wall, "Options", self.toggle_options)
+        self.hdr_switch = Toggle(wall, "Keep HDR", self.preserve_hdr, self._save)
+        self.unusual = Note(wall)
+        self.problems_btn = Pill(wall, "Show problems", self.toggle_problems, "bare")
+        self.second_btn = Pill(wall, "Convert another folder", self.pick_folder, "bare")
+        self.best_btn = Pill(wall, "Find best photos", self.find_best, "bare")
+        self.main_btn = Pill(wall, "Convert", self.start, "main")
+        self.cancel_btn = Pill(wall, "Cancel", self.cancel)
+
+        self.gallery = PickStage(self.stage, self.loader, scale=scale, on_open=self._view, on_pick=self._picks_changed)
+        self.tabs = {kind: Pill(self.gallery, text, lambda kind=kind: self.show_picks(kind), "tab")
+                     for kind, text in (("dp", "DP"), ("post", "Instagram"))}
+        self.back_btn = Pill(self.gallery, "Back to all photos", self.leave_picks, "bare")
+        self.save_btn = Pill(self.gallery, "Save", self.save_picks, "main")
+
         self._build_options()
         self.viewer = Viewer(self, self.loader, scale=scale, describe=self._describe, reveal=self._reveal,
-                             on_close=self.wall.focus_set)
+                             on_close=lambda: self.showing.focus_set())
         self.bind("<Escape>", self._escape)
         self._accept_drops()
 
-    def _build_empty(self):
-        px = self.px
-        self.empty = tk.Frame(self.stage, bg=BLACK)
-        middle = tk.Frame(self.empty, bg=BLACK)
-        middle.place(relx=.5, rely=.46, anchor="center")
-        self.big_marks = [ImageTk.PhotoImage(live_mark(px(168), colour, turn=turn), master=self)
-                          for colour, turn in ((GOLD, 0), (INK, 1 / 60))]
-        self.big_mark = tk.Label(middle, image=self.big_marks[0], bg=BLACK, bd=0)
-        self.big_mark.pack(pady=(0, px(30)))
-        self.empty_title = tk.Label(middle, bg=BLACK, fg=INK, font=("Segoe UI Semibold", 28))
-        self.empty_title.pack()
-        self.empty_note = tk.Label(middle, bg=BLACK, fg=MUTED, font=("Segoe UI", 12), wraplength=px(560), justify="center")
-        self.empty_note.pack(pady=(px(6), px(28)))
-        self.empty_btn = Button(middle, "Choose folder", self.pick_folder, scale=self.scale, main=True)
-        self.empty_btn.pack()
-
     def _build_options(self):
         px, scale = self.px, self.scale
-        self.sheet = tk.Frame(self, bg=PANEL)
-        inside = tk.Frame(self.sheet, bg=PANEL)
+        self.sheet = tk.Frame(self, bg=BLACK)
+        tk.Frame(self.sheet, bg=LINE, width=max(1, px(1))).pack(side="left", fill="y")
+        inside = tk.Frame(self.sheet, bg=BLACK)
         inside.pack(fill="both", expand=True, padx=px(28), pady=px(26))
         self.sheet_first = Button(inside, "Done", self.toggle_options, scale=scale)
         self.sheet_first.pack(side="bottom", anchor="e")
-        tk.Label(inside, text="Options", bg=PANEL, fg=INK, font=("Segoe UI Semibold", 18)).pack(anchor="w", pady=(0, px(18)))
-        tk.Label(inside, text="Save converted photos in", bg=PANEL, fg=INK, font=("Segoe UI Semibold", 11)).pack(anchor="w")
-        self.save_note = tk.Label(inside, textvariable=self.output_path, bg=PANEL, fg=MUTED, font=("Segoe UI", 10),
+        tk.Label(inside, text="Options", bg=BLACK, fg=INK, font=(TITLE, 18)).pack(anchor="w", pady=(0, px(18)))
+        tk.Label(inside, text="Save converted photos in", bg=BLACK, fg=INK, font=(TITLE, 11)).pack(anchor="w")
+        self.save_note = tk.Label(inside, textvariable=self.output_path, bg=BLACK, fg=MUTED, font=(TEXT, 10),
                                   wraplength=px(320), justify="left")
         self.save_note.pack(anchor="w", pady=(px(2), px(8)))
-        self.save_btn = Button(inside, "Choose folder", self.pick_output, scale=scale)
-        self.save_btn.pack(anchor="w", pady=(0, px(22)))
+        self.output_btn = Button(inside, "Choose folder", self.pick_output, scale=scale)
+        self.output_btn.pack(anchor="w", pady=(0, px(22)))
         self.option_switches = [
             Switch(inside, "Move originals when done", self.archive_originals, self._save, scale=scale, wrap=260,
                    note="Moves each converted photo and its video into Original_Pairs, beside the results."),
@@ -297,8 +269,8 @@ class App(tk.Tk):
         for switch in self.option_switches:
             switch.pack(anchor="w", fill="x", pady=(0, px(14)))
         Button(inside, "Technical log", self.show_log, scale=scale, quiet=True).pack(anchor="w", pady=(px(6), 0))
-        tk.Label(inside, text=f"Live2Motion {self.version}. Photos never leave this PC.", bg=PANEL, fg=MUTED,
-                 font=("Segoe UI", 9)).pack(anchor="w", pady=(px(14), 0))
+        tk.Label(inside, text=f"Live2Motion {self.version}. Photos never leave this PC.", bg=BLACK, fg=MUTED,
+                 font=(TEXT, 9)).pack(anchor="w", pady=(px(14), 0))
 
     def _title_bar(self):
         """A black title bar, so the window is one piece."""
@@ -329,7 +301,7 @@ class App(tk.Tk):
         self.tk.call("bind", self._w, "<<Drop>>", self.register(self._dropped) + " %D")
 
     def _drop_glow(self, on):
-        self.big_mark.configure(image=self.big_marks[1 if on else 0])
+        self.empty.glow(on)
         return "refuse_drop" if self.running else "copy"
 
     def _dropped(self, data):
@@ -344,57 +316,35 @@ class App(tk.Tk):
     def _set_state(self, name):
         """name is empty, looking, ready, converting, finished, judging or picks."""
         self.state_name = name
-        for widget in (self.hdr_switch, self.unusual, self.problems_btn, self.main_btn, self.second_btn, self.cancel_btn,
-                       self.best_btn, self.back_btn, *self.tabs.values()):
-            widget.pack_forget()
-        self.change_btn.pack_forget()
-        if name == "empty":
-            self.head.pack_forget()
-            self.dock.pack_forget()
-            self.wall.pack_forget()
-            self.empty.pack(fill="both", expand=True)
-            return
-        self.empty.pack_forget()
-        edge = self.px(32)
-        self.head.pack(fill="x", padx=edge, pady=(self.px(26), self.px(18)), before=self.stage)
-        self.dock.pack(side="bottom", fill="x", before=self.stage)
-        self.wall.pack(**self.wall_margin)
+        self.showing = {"empty": self.empty, "picks": self.gallery}.get(name, self.wall)
+        for surface in (self.empty, self.wall, self.gallery):
+            if surface is not self.showing:
+                surface.pack_forget()
+        if not self.showing.winfo_manager():
+            self.showing.pack(fill="both", expand=True)
         if name in ("ready", "looking"):
-            self.hdr_switch.pack(side="left")
-            self.unusual.pack(side="left", padx=self.px(20))
             self._show_unusual()
+            self.wall.set_controls([self.change_btn, self.options_btn], [self.hdr_switch, self.unusual] + (
+                [self.best_btn, self.main_btn] if name == "ready" else []))
         if name == "ready":
             self.main_btn.command = self.start
             self.main_btn.set_enabled(True)
-            self.main_btn.pack(side="right")
-            self.best_btn.pack(side="right", padx=self.px(12))
-        if name == "picks":
-            self.main_btn.pack(side="right")
-            self.back_btn.pack(side="left")
-            for button in reversed(self.tabs.values()):
-                button.pack(side="right", padx=(self.px(8), 0))
         if name in ("converting", "judging"):
             self.cancel_btn.command = self.cancel if name == "converting" else self.leave_picks
-            self.cancel_btn.set_text("Cancel")
             self.cancel_btn.set_enabled(True)
-            self.cancel_btn.pack(side="right")
-        if name in ("converting", "judging", "picks"):
-            self.options_btn.pack_forget()
-        else:
-            self.options_btn.pack(side="right")
-            if name in ("ready", "looking"):
-                self.change_btn.pack(side="right")
+            self.wall.set_controls(dock=[self.cancel_btn])
+        self._say(self.headline, self.detail)
 
     def _show_unusual(self):
         """A setting that moves files should never be on and out of sight."""
-        self.unusual.configure(text="Originals will be moved." if self.archive_originals.get() else "")
+        self.unusual.set_text("Originals will be moved." if self.archive_originals.get() else "")
 
-    def _show_empty(self, title="Drop your iPhone photos here", note=""):
-        self.empty_title.configure(text=title if self.can_drop or note else "Choose your iPhone photos")
-        self.empty_note.configure(text=note or "Or choose the folder that holds your Live Photos. "
-                                  "Each photo needs its MOV video beside it.")
+    def _show_empty(self, title="", note=""):
+        welcome = "Drop your\niPhone photos" if self.can_drop else "Choose your\niPhone photos"
         self.empty_btn.set_text("Choose another folder" if note else "Choose folder")
         self._set_state("empty")
+        self.empty.invite(title or welcome, note or "Or choose the folder that holds them. Each photo needs its MOV video beside it.",
+                          large=not title)
 
     # ---- choosing photos
     def pick_folder(self):
@@ -435,11 +385,18 @@ class App(tk.Tk):
                 from live2motion import scan
                 pairs, photos, videos = scan(source, Path(output))
                 earlier = self._earlier_results(Path(output))
-                self.inbox.put((self._found, search, source, pairs, len(photos) + len(videos), earlier))
+                shapes = self._shapes([photo for photo, _video in pairs])
+                self.inbox.put((self._found, search, source, pairs, shapes, len(photos) + len(videos), earlier))
             except OSError as exc:
                 self.inbox.put((self._unreadable, search, exc))
 
         threading.Thread(target=look, daemon=True).start()
+
+    @staticmethod
+    def _shapes(photos):
+        """The shape of each photo. On a slow drive the rest are taken to be upright, and cut to fit."""
+        limit = time.monotonic() + 2
+        return [photo_shape(photo) if time.monotonic() < limit else 3 / 4 for photo in photos]
 
     @staticmethod
     def _earlier_results(output):
@@ -455,7 +412,7 @@ class App(tk.Tk):
         if search == self.search:
             self._show_empty("That folder can't be opened", str(error))
 
-    def _found(self, search, source, pairs, skipped, earlier):
+    def _found(self, search, source, pairs, shapes, skipped, earlier):
         if search != self.search:
             return
         if not pairs:
@@ -463,8 +420,8 @@ class App(tk.Tk):
                              "Each photo needs its MOV video beside it, with the same name, like IMG_1234.HEIC and IMG_1234.MOV.")
             return
         tiles = []
-        for photo, video in pairs:
-            tile = Tile(str(photo), str(video))
+        for (photo, video), shape in zip(pairs, shapes):
+            tile = Tile(str(photo), str(video), shape)
             before = earlier.get(tile.photo)
             if before:
                 self._apply(tile, before)
@@ -485,15 +442,12 @@ class App(tk.Tk):
         self.wall.layout()
 
     def _say(self, headline, detail):
-        self.headline.configure(text=headline)
-        self.detail.configure(text=detail)
+        self.headline, self.detail = headline, detail
+        self.showing.say(headline, detail, counting=self.state_name in ("converting", "judging"))
 
     def _progress(self, share):
         self.share = share
-        self._draw_line()
-
-    def _draw_line(self):
-        self.line.coords(self.line_fill, 0, 0, self.line.winfo_width() * getattr(self, "share", 0), self.px(4))
+        self.wall.progress(share)
 
     @staticmethod
     def _apply(tile, result):
@@ -504,7 +458,7 @@ class App(tk.Tk):
         tile.message = problem_in(result) or warnings
 
     def _describe(self, tile):
-        if self.wall.picking:
+        if isinstance(tile, Pick):
             return tile.words
         if tile.status == "problem":
             return tile.message
@@ -543,9 +497,9 @@ class App(tk.Tk):
         self.asked_for_hdr = self.preserve_hdr.get()
         self.wall.filter(None)
         self.wall.lights_down()
-        self._say(f"0 of {self.total:,}", "Getting started")
         self._progress(0)
         self._set_state("converting")
+        self._say(f"0 of {self.total:,}", "Getting started")
         self.write_log("\n$ " + subprocess.list2cmdline(command) + "\n")
         threading.Thread(target=self._run_worker, args=(command, frozen), daemon=True).start()
 
@@ -605,7 +559,7 @@ class App(tk.Tk):
             self.wall.light(tile)
         done = len(self.results)
         self._progress(done / max(1, self.total))
-        detail = self.detail["text"]
+        detail = self.detail
         if done >= 4 and not self.cancelled:
             detail = describe_time_left(time.monotonic() - self.started, done, max(done, self.total))
         self._say(f"{done:,} of {self.total:,}", detail)
@@ -619,9 +573,9 @@ class App(tk.Tk):
         complete = len(self.results) >= self.total
         if not complete and not self.cancelled:
             detail = "The converter stopped early. Options has the technical log. " + detail
-        self._say(headline, detail)
         self._progress(1 if complete else len(self.results) / max(1, self.total))
         self._show_finished()
+        self._say(headline, detail)
         self.wall.lights_up(wave=complete and not problems)
         if self.focus_displayof() is None:
             self._ask_for_attention()
@@ -629,9 +583,8 @@ class App(tk.Tk):
     def _show_finished(self):
         self._set_state("finished")
         complete = len(self.results) >= self.total
-        if any(t.status == "problem" for t in self.wall.tiles):
-            self.problems_btn.set_text("Show problems")
-            self.problems_btn.pack(side="left")
+        problems = any(t.status == "problem" for t in self.wall.tiles)
+        self.problems_btn.set_text("Show problems")
         if complete and any(t.output for t in self.wall.tiles):
             self.main_btn.set_text("Open converted photos")
             self.main_btn.command = self.open_output
@@ -639,16 +592,14 @@ class App(tk.Tk):
             self.main_btn.set_text("Try again" if complete or not self.cancelled else "Carry on")
             self.main_btn.command = self.start
         self.main_btn.set_enabled(True)
-        self.main_btn.pack(side="right")
-        self.best_btn.pack(side="right", padx=self.px(12))
-        self.second_btn.pack(side="right")
+        self.wall.set_controls([self.options_btn], [self.problems_btn] * problems + [self.second_btn, self.best_btn, self.main_btn])
 
     def _ask_for_attention(self):
         if os.name == "nt":
             ctypes.windll.user32.FlashWindow(ctypes.windll.user32.GetParent(self.winfo_id()), True)
 
     def toggle_problems(self):
-        showing_all = len(self.wall.shown) == len(self.wall.tiles) and self.problems_btn["text"] == "Show problems"
+        showing_all = len(self.wall.shown) == len(self.wall.tiles) and self.problems_btn.text == "Show problems"
         self.wall.filter((lambda t: t.status == "problem") if showing_all else None)
         self.problems_btn.set_text("Show all photos" if showing_all else "Show problems")
 
@@ -658,7 +609,7 @@ class App(tk.Tk):
             return
         self.cancelled = True
         self.cancel_btn.set_enabled(False)
-        self.detail.configure(text="Stopping")
+        self._say(self.headline, "Stopping")
         try:
             if os.name == "nt":      # also stops the worker's own processes
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, creationflags=NO_WINDOW)
@@ -671,7 +622,7 @@ class App(tk.Tk):
     def find_best(self):
         """Look through the photos for the ones that would make a good DP or post."""
         self._close_options()
-        self.before = self.state_name, self.headline["text"], self.detail["text"], self.share
+        self.before = self.state_name, self.headline, self.detail, self.share
         self.search += 1
         search, tiles = self.search, self.wall.tiles
         self.wall.filter(None)
@@ -680,9 +631,9 @@ class App(tk.Tk):
         if not waiting:
             self._choose_picks()
             return
-        self._say(f"0 of {len(waiting):,}", "Looking at faces, light, colour and sharpness")
         self._progress(0)
         self._set_state("judging")
+        self._say(f"0 of {len(waiting):,}", "Looking at faces, light, colour and sharpness")
         from live2motion_picks import judge_all
         judge_all([self._file_of(t) for t in waiting],
                   lambda number, verdicts: self.inbox.put((self._judged, search, waiting[number], verdicts)),
@@ -699,7 +650,7 @@ class App(tk.Tk):
             return
         self.judged += 1
         self._progress(self.judged / self.to_judge)
-        detail = self.detail["text"]
+        detail = self.detail
         if self.judged >= 8:
             detail = describe_time_left(time.monotonic() - self.started, self.judged, self.to_judge)
         self._say(f"{self.judged:,} of {self.to_judge:,}", detail)
@@ -719,9 +670,7 @@ class App(tk.Tk):
                 tile = self.by_photo[photo]
                 self.picks[kind].append(Pick(
                     tile.photo, tile.video, output=tile.output, words=verdict.words(), verdicts=tile.verdicts,
-                    look=Image.open(BytesIO(verdict.preview)).convert("RGB"), picked=good_enough))
-            if good_enough and chosen:
-                self.picks[kind][0].top = True
+                    look=Image.open(BytesIO(verdict.preview)).convert("RGB"), shown=verdict.shown, picked=good_enough))
             self.pick_words[kind] = describe_picks(kind, len(chosen), good_enough, unreadable)
         self._progress(0)
         self._set_state("picks")
@@ -733,42 +682,39 @@ class App(tk.Tk):
         self._say(*self.pick_words[kind])
         for name, button in self.tabs.items():
             button.set_chosen(name == kind)
-        self.wall.pick(self.picks[kind], circles=kind == "dp", tall=1.0 if kind == "dp" else 4 / 3)
+        self.gallery.show(self.picks[kind], circles=kind == "dp")
         self._picks_changed()
-        self.wall.focus_set()
+        self.gallery.focus_set()
 
     def _picks_changed(self):
-        number = sum(t.picked for t in self.wall.shown)
+        number = sum(t.picked for t in self.gallery.shown)
         what = "DP photo" if self.kind == "dp" else "photo"
-        self.main_btn.command = self.save_picks
-        self.main_btn.set_text((f"Save {count_of(number, what)}" if number else f"Save {what}s")
+        self.save_btn.command = self.save_picks
+        self.save_btn.set_text((f"Save {count_of(number, what)}" if number else f"Save {what}s")
                                + ("" if self.kind == "dp" else " for Instagram"))
-        self.main_btn.set_enabled(number > 0)
-        if self.wall.shown:
-            self.main_btn.pack(side="right")
-        else:
-            self.main_btn.pack_forget()
+        self.save_btn.set_enabled(number > 0)
+        self.gallery.set_controls(self.tabs.values(), [self.back_btn] + [self.save_btn] * bool(self.gallery.shown), joined=True)
 
     def leave_picks(self):
         self.search += 1        # stops the search, if it is still going
         name, headline, detail, share = self.before
         self.picks = {}
-        self._say(headline, detail)
         self._progress(share)
         if name == "finished":
             self._show_finished()
         else:
             self.main_btn.set_text(self.convert_words)
             self._set_state(name)
+        self._say(headline, detail)
         self.wall.filter(None)
 
     def save_picks(self):
         kind = self.kind
         folder = Path(self.output_path.get()) / ("DP_Photos" if kind == "dp" else "Instagram_Photos")
         search, picks = self.search, [p for p in self.picks[kind] if p.picked]
-        for button in (self.main_btn, *self.tabs.values()):
+        for button in (self.save_btn, *self.tabs.values()):
             button.set_enabled(False)
-        self.main_btn.set_text(f"Saving 1 of {len(picks)}")
+        self.save_btn.set_text(f"Saving 1 of {len(picks)}")
 
         def work():
             from live2motion_picks import save
@@ -786,7 +732,7 @@ class App(tk.Tk):
 
     def _saving(self, search, number, total):
         if search == self.search and self.state_name == "picks":
-            self.main_btn.set_text(f"Saving {number} of {total}")
+            self.save_btn.set_text(f"Saving {number} of {total}")
 
     def _saved_picks(self, search, folder, saved, hdr, wanted, problem):
         if search != self.search or self.state_name != "picks":
@@ -801,14 +747,14 @@ class App(tk.Tk):
         kept = "" if not hdr else " All in HDR." if hdr == saved else f" {hdr:,} in HDR."
         self._say(f"{count_of(saved, 'DP photo' if self.kind == 'dp' else 'photo')} saved",
                   f"In {folder}.{kept} Your originals are unchanged.")
-        self.main_btn.set_text("Open DP photos" if self.kind == "dp" else "Open Instagram photos")
-        self.main_btn.command = lambda: self._open_path(folder)
-        self.main_btn.set_enabled(True)
+        self.save_btn.set_text("Open DP photos" if self.kind == "dp" else "Open Instagram photos")
+        self.save_btn.command = lambda: self._open_path(folder)
+        self.save_btn.set_enabled(True)
 
     # ---- looking at results
     def _view(self, index):
         self._close_options()
-        self.viewer.open(self.wall.shown, index)
+        self.viewer.open(self.showing.shown, index)
 
     def _reveal(self, tile):
         if os.name == "nt":
@@ -858,10 +804,10 @@ class App(tk.Tk):
         self.log_view.configure(state="disabled")
 
     def show_log(self):
-        window = tk.Toplevel(self, bg=PANEL)
+        window = tk.Toplevel(self, bg=BLACK)
         window.title("Live2Motion technical log")
         window.geometry(f"{self.px(860)}x{self.px(460)}")
-        self.log_view = tk.Text(window, bg=PANEL, fg=INK, font=("Consolas", 10), wrap="word", bd=0, highlightthickness=0,
+        self.log_view = tk.Text(window, bg=BLACK, fg=INK, font=("Consolas", 10), wrap="word", bd=0, highlightthickness=0,
                                 padx=self.px(18), pady=self.px(14), insertbackground=INK)
         self.log_view.pack(fill="both", expand=True)
         self._append_log("".join(self.log_lines) or "Nothing has been converted since the app opened.\n")

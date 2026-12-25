@@ -1,194 +1,75 @@
-"""The window's building blocks: buttons, switches, and the wall of Live Photos."""
+"""What fills the window: the wall of Live Photos, the best photos, and one photo up close."""
 import math
 import time
 import tkinter as tk
+from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
-from live2motion_previews import CLIP_FPS, SKIPPED, Clip, load_still, load_thumb
-
-BLACK = "#000000"       # the photos are the only light in the window
-PANEL = "#16130F"
-RAISED = "#26211A"
-RAISED_HOVER = "#363026"
-GOLD = "#D9B679"
-GOLD_HOVER = "#EDD3A3"
-INK = "#F6F1E7"
-MUTED = "#A89F92"
-RED = "#FF7A66"
+from live2motion_controls import (BLACK, GOLD, GOLD_HOVER, INK, LINE, MUTED, ON_GOLD, RED, TEXT, TITLE, WAITING, Button,
+                                  Surface, badge_font, on, pill, rounded_mask)
+from live2motion_previews import CLIP_FPS, SKIPPED, Clip, load_crop, load_still, load_thumb
 
 UNLIT = 0.0
 KEPT_THUMBS = 600       # enough to scroll back smoothly without filling memory
 HOVER_DELAY = 160       # ms before a photo under the pointer starts to move
 
 
-@lru_cache(maxsize=None)
-def rounded_mask(width, height, radius):
-    big = Image.new("L", (width * 4, height * 4), 0)
-    ImageDraw.Draw(big).rounded_rectangle((0, 0, width * 4 - 1, height * 4 - 1), radius * 4, fill=255)
-    return big.resize((width, height), Image.Resampling.LANCZOS)
+def fill(picture, size, how=Image.Resampling.BILINEAR):
+    return picture if picture.size == size else ImageOps.fit(picture, size, how)
 
 
-def rounded(width, height, radius, colour, behind=BLACK):
-    image = Image.new("RGB", (width, height), behind)
-    image.paste(colour, (0, 0, width, height), rounded_mask(width, height, radius))
-    return image
+def hang(shapes, width, height, row, gap):
+    """Places (x, y, w, h) for photos of these shapes, in rows that run from edge to edge.
 
-
-def live_mark(size, colour, behind=BLACK, turn=0.0):
-    """The Live Photo symbol: a dot, a ring, and a ring of dots."""
-    s = size * 4
-    image = Image.new("RGB", (s, s), behind)
-    draw = ImageDraw.Draw(image)
-    c = s / 2
-
-    def circle(radius, x=c, y=c, **style):
-        draw.ellipse((x - radius, y - radius, x + radius, y + radius), **style)
-
-    circle(s * .115, fill=colour)
-    circle(s * .27, outline=colour, width=max(4, round(s * .035)))
-    dots = 30
-    for i in range(dots):
-        angle = 2 * math.pi * (i / dots + turn)
-        circle(s * .021, c + s * .43 * math.cos(angle), c + s * .43 * math.sin(angle), fill=colour)
-    return image.resize((size, size), Image.Resampling.LANCZOS)
-
-
-def badge_font(size):
-    for name in ("segoeuib.ttf", "DejaVuSans-Bold.ttf"):
-        try:
-            return ImageFont.truetype(name, size)
-        except OSError:
-            pass
-    return ImageFont.load_default(size)
-
-
-class Button(tk.Label):
-    """A rounded button that also works from the keyboard."""
-
-    def __init__(self, parent, text, command, *, scale, main=False, quiet=False):
-        self.scale, self.command = scale, command
-        self.behind = parent["bg"]
-        if main:
-            self.colours, ink = (GOLD, GOLD_HOVER), "#1B1408"
-        elif quiet:
-            self.colours, ink = (self.behind, RAISED), MUTED
-        else:
-            self.colours, ink = (RAISED, RAISED_HOVER), INK
-        self.ink, self.hover, self.enabled = ink, False, True
-        self.pad_x, self.pad_y = (30, 13) if main else (14 if quiet else 20, 9)
-        self.look = ("Segoe UI Semibold", 13 if main else 10)
-        super().__init__(parent, bg=self.behind, fg=ink, font=self.look, compound="center", bd=0,
-                         padx=0, pady=0, cursor="hand2", takefocus=1, highlightthickness=0)
-        self.set_text(text)
-        self.bind("<Enter>", lambda _e: self._hover(True))
-        self.bind("<Leave>", lambda _e: self._hover(False))
-        self.bind("<ButtonRelease-1>", self._release)
-        for key in ("<Return>", "<space>"):
-            self.bind(key, lambda _e: self.press())
-        for event in ("<FocusIn>", "<FocusOut>"):
-            self.bind(event, lambda _e: self._paint())
-
-    def set_text(self, text):
-        from tkinter.font import Font
-        self.configure(text=text)
-        font = Font(self, font=self.look)
-        self.box = (font.measure(text) + round(2 * self.pad_x * self.scale),
-                    font.metrics("linespace") + round(2 * self.pad_y * self.scale))
-        self._paint()
-
-    def set_chosen(self, chosen):
-        """Mark this as the one that is showing, of a few that take turns."""
-        self.colours, self.ink = ((GOLD, GOLD_HOVER), "#1B1408") if chosen else ((RAISED, RAISED_HOVER), INK)
-        self.set_enabled(self.enabled)
-
-    def set_enabled(self, enabled):
-        self.enabled = enabled
-        self.configure(fg=self.ink if enabled else "#6E675D", cursor="hand2" if enabled else "arrow")
-        self._paint()
-
-    def press(self):
-        if self.enabled:
-            self.command()
-        return "break"
-
-    def _release(self, event):
-        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
-            self.press()
-
-    def _hover(self, on):
-        self.hover = on
-        self._paint()
-
-    def _paint(self):
-        w, h = self.box
-        radius = h // 2
-        fill = self.colours[1 if self.hover and self.enabled else 0] if self.enabled else RAISED
-        image = rounded(w, h, radius, fill, self.behind)
-        if self.focus_get_safe() is self:
-            ring = Image.new("RGB", (w, h), INK)
-            edge = max(2, round(2 * self.scale))
-            inner = Image.new("L", (w, h), 0)
-            inner.paste(rounded_mask(w - 2 * edge, h - 2 * edge, max(1, radius - edge)), (edge, edge))
-            image.paste(ring, mask=ImageChops.subtract(rounded_mask(w, h, radius), inner))
-        self.picture = ImageTk.PhotoImage(image, master=self)
-        self.configure(image=self.picture)
-
-    def focus_get_safe(self):
-        try:
-            return self.focus_get()
-        except (KeyError, tk.TclError):     # focus is in a native dialog
-            return None
-
-
-class Switch(tk.Frame):
-    """An on/off switch with its label, and a line that explains it."""
-
-    def __init__(self, parent, text, variable, command, *, scale, note="", wrap=300):
-        super().__init__(parent, bg=parent["bg"], takefocus=1, cursor="hand2", highlightthickness=1,
-                         highlightbackground=parent["bg"], highlightcolor=INK)
-        self.scale, self.variable, self.command = scale, variable, command
-        self.knob = tk.Label(self, bg=self["bg"], bd=0)
-        self.knob.grid(row=0, column=0, padx=(round(4 * scale), round(10 * scale)), pady=round(4 * scale))
-        label = tk.Label(self, text=text, bg=self["bg"], fg=INK, font=("Segoe UI Semibold", 11))
-        label.grid(row=0, column=1, sticky="w", padx=(0, round(6 * scale)))
-        parts = [self, self.knob, label]
-        if note:
-            detail = tk.Label(self, text=note, bg=self["bg"], fg=MUTED, font=("Segoe UI", 10),
-                              justify="left", wraplength=round(wrap * scale))
-            detail.grid(row=1, column=1, sticky="w")
-            parts.append(detail)
-        for part in parts:
-            part.bind("<ButtonRelease-1>", self.toggle)
-        for key in ("<Return>", "<space>"):
-            self.bind(key, self.toggle)
-        variable.trace_add("write", lambda *_: self._paint())
-        self._paint()
-
-    def toggle(self, _event=None):
-        self.variable.set(not self.variable.get())
-        self.command()
-        return "break"
-
-    def _paint(self):
-        s, on = self.scale, self.variable.get()
-        w, h, gap = round(42 * s), round(24 * s), round(3 * s)
-        image = rounded(w, h, h // 2, GOLD if on else "#4A4339", self["bg"])
-        d = h - 2 * gap
-        image.paste("#1B1408" if on else INK, (w - gap - d if on else gap, gap, w - gap if on else gap + d, gap + d),
-                    rounded_mask(d, d, d // 2))
-        self.picture = ImageTk.PhotoImage(image, master=self)
-        self.knob.configure(image=self.picture)
+    The photos fill the window if they can be at least three quarters of row
+    high; otherwise the wall scrolls, with rows about row high.
+    """
+    whole = sum(shapes)
+    fitting = (height * whole / width) ** .5        # how many rows would fill the window
+    fits = height / max(1, fitting) >= row * .75
+    if fits:
+        # A little taller or wider than the photos is fine: the edges are cut.
+        below = max(1, int(fitting))
+        rows = min((below, below + 1), key=lambda n: max(n / fitting, fitting / n))
+        if (rows / fitting) ** 2 > 1.35:
+            rows = below
+    else:
+        rows = max(1, round(whole * row / width))
+    lines, reached = [[] for _ in range(rows)], 0.0
+    for index, shape in enumerate(shapes):
+        lines[min(rows - 1, int((reached + shape / 2) * rows / whole))].append(index)
+        reached += shape
+    lines = [line for line in lines if line]
+    heights = [min(height, width / sum(shapes[i] for i in line)) for line in lines]
+    if fits:
+        stretch = min(1.35, height / sum(heights))
+        heights = [h * stretch for h in heights]
+    top = max(0.0, (height - sum(heights)) / 2) if fits else 0.0
+    places = []
+    for line, high in zip(lines, heights):
+        natural = [high * shapes[i] for i in line]
+        # Whole rows reach both edges. One or two tall photos stand in the middle.
+        wide = width if sum(natural) >= width * .72 else sum(natural)
+        x, bottom = (width - wide) / 2, round(top + high)
+        for size in natural:
+            right = x + size * wide / sum(natural)
+            left, y = round(x), round(top)
+            places.append((left, y, max(1, round(right) - left - (gap if round(right) < width else 0)), max(1, bottom - y - (gap if line is not lines[-1] else 0))))
+            x = right
+        top += high
+    return places
 
 
 @dataclass(eq=False)
 class Tile:
     photo: str
     video: str
+    shape: float = 3 / 4       # width over height
     status: str = ""            # "", "done" or "problem"
     message: str = ""
     output: str = ""
@@ -207,26 +88,25 @@ class Tile:
 class Pick(Tile):
     """A photo chosen for one use, shown the way it will look there."""
     look: Image.Image = field(default=None, repr=False)
+    shown: tuple = None         # the part of the photo that look shows
     words: str = ""
     picked: bool = True
-    top: bool = False           # the best of all
 
 
-class PhotoWall(tk.Canvas):
-    """A scrolling wall of photos that only draws what is on screen.
+class PhotoWall(Surface):
+    """A scrolling wall of photos, edge to edge, that only draws what is on screen.
 
     Photos play when pointed at. While converting, each one waits in the dark
     and lights up when it is done.
     """
 
-    def __init__(self, parent, loader, *, scale, motion=True, on_open=None, on_pick=None):
-        super().__init__(parent, bg=BLACK, highlightthickness=0, bd=0, takefocus=1)
-        self.on_pick, self.picking, self.circles, self.tall = on_pick, False, False, 1.0
-        self.loader, self.scale, self.motion, self.on_open = loader, scale, motion, on_open
-        self.tiles, self.shown = [], []
+    def __init__(self, parent, loader, *, scale, motion=True, on_open=None):
+        super().__init__(parent, scale)
+        self.loader, self.motion, self.on_open = loader, motion, on_open
+        self.tiles, self.shown, self.places = [], [], []
+        self.lines, self.tops = [], []      # the photos in each row, and where it starts
         self.items, self.pictures = {}, {}
-        self.cell, self.high, self.columns, self.left = 1, 1, 1, 0      # cell and high are the size of a place, with its gap
-        self.gap = round(6 * scale)
+        self.row = round(200 * scale)
         self.offset = self.target = 0.0
         self.converting = False
         self.touched = 0.0          # when the person last scrolled
@@ -236,26 +116,18 @@ class PhotoWall(tk.Canvas):
         self.active = set()
         self.kept = OrderedDict()
         self.mark_done = False
-        self.bar = self.create_rectangle(0, 0, 0, 0, fill="#5C5448", width=0, state="hidden")
-        self.ring = self.create_rectangle(0, 0, 0, 0, outline=INK, width=max(2, round(2 * scale)), state="hidden")
+        self.bar = self.create_rectangle(0, 0, 0, 0, fill="#8C8272", width=0, state="hidden")
+        self.ring = self.create_rectangle(0, 0, 0, 0, outline=GOLD, width=max(3, round(3 * scale)), state="hidden")
         self.drag = None
-        self.bind("<Configure>", lambda _e: self.layout())
-        self.bind("<Motion>", self._point)
-        self.bind("<Leave>", lambda _e: self._point(None))
-        self.bind("<Button-1>", self._press)
-        self.bind("<B1-Motion>", self._pull)
-        self.bind("<ButtonRelease-1>", self._release)
-        self.bind("<MouseWheel>", lambda e: self.scroll(-e.delta / 120 * self.cell * .8))
-        self.bind("<Button-4>", lambda _e: self.scroll(-self.cell * .8))
-        self.bind("<Button-5>", lambda _e: self.scroll(self.cell * .8))
-        for key, step in (("Left", lambda: -1), ("Right", lambda: 1), ("Up", lambda: -self.columns),
-                          ("Down", lambda: self.columns), ("Prior", lambda: -self.columns * 3),
-                          ("Next", lambda: self.columns * 3), ("Home", lambda: -len(self.shown)),
-                          ("End", lambda: len(self.shown))):
-            self.bind(f"<{key}>", lambda _e, step=step: self._move(step()))
-        self.bind("<Return>", lambda _e: self._open(self.cursor))
-        self.bind("<space>", lambda _e: self._toggle(self.cursor) if self.picking else self._open(self.cursor))
-        self.bind("<FocusOut>", lambda _e: self.itemconfigure(self.ring, state="hidden"))
+        self.bind("<MouseWheel>", lambda e: self.scroll(-e.delta / 120 * self.row * .7))
+        self.bind("<Button-4>", lambda _e: self.scroll(-self.row * .7))
+        self.bind("<Button-5>", lambda _e: self.scroll(self.row * .7))
+        for key, step in (("Left", lambda: self._beside(-1)), ("Right", lambda: self._beside(1)),
+                          ("Up", lambda: self._above(-1)), ("Down", lambda: self._above(1)),
+                          ("Prior", lambda: self._above(-3)), ("Next", lambda: self._above(3)),
+                          ("Home", lambda: 0), ("End", lambda: len(self.shown) - 1)):
+            self.bind(f"<{key}>", lambda _e, step=step: self._move(step))
+        self.bind("<FocusOut>", lambda _e: self.itemconfigure(self.ring, state="hidden"), add="+")
 
     # ---- what is on the wall
     def show(self, tiles):
@@ -267,13 +139,7 @@ class PhotoWall(tk.Canvas):
         self.filter(None)
 
     def filter(self, keep):
-        self.picking, self.circles, self.tall = False, False, 1.0
         self._hang([t for t in self.tiles if keep is None or keep(t)])
-
-    def pick(self, picks, circles=False, tall=1.0):
-        """Show picks in this order, each with a tick to leave it out: as circles, or tall times as high as wide."""
-        self.picking, self.circles, self.tall = True, circles, tall
-        self._hang(list(picks))
 
     def _hang(self, tiles):
         self.shown = tiles
@@ -283,29 +149,24 @@ class PhotoWall(tk.Canvas):
         self._stop_clip()
         self.layout()
 
+    def resized(self):
+        self.layout()
+        super().resized()
+
     def layout(self):
         width, height = self.winfo_width(), self.winfo_height()
-        if width < 10 or not self.shown:
-            self._clear()
-            return
-        # Biggest photos that still all fit; a large folder gets a scrolling wall.
-        smallest, largest = round(150 * self.scale), round(330 * self.scale)
-        usable, count = width - round(12 * self.scale), len(self.shown)
-        columns = max(3, usable // smallest)
-        for candidate in range(1, columns + 1):
-            cell = min(largest, usable // candidate)
-            if math.ceil(count / candidate) * self._height_of(cell) <= height:
-                columns = candidate
-                break
-        self.columns, self.cell = columns, min(largest, usable // columns)
-        self.high = self._height_of(self.cell)
-        self.left = (usable - min(count, columns) * self.cell) // 2 if count <= columns else (usable - columns * self.cell) // 2
-        self.offset = self.target = min(self.target, self._furthest())
         self._clear()
+        if width < 10 or not self.shown:
+            return
+        self.places = hang([t.shape for t in self.shown], width, height, self.row, max(2, round(3 * self.scale)))
+        self.lines, self.tops = [], []
+        for index, place in enumerate(self.places):
+            if not self.tops or place[1] != self.tops[-1]:
+                self.tops.append(place[1])
+                self.lines.append([])
+            self.lines[-1].append(index)
+        self.offset = self.target = min(self.target, self._furthest())
         self._render()
-
-    def _height_of(self, cell):
-        return round((cell - self.gap) * self.tall) + self.gap
 
     def _clear(self):
         for item in self.items.values():
@@ -314,22 +175,27 @@ class PhotoWall(tk.Canvas):
         self.pictures.clear()
 
     def _furthest(self):
-        rows = math.ceil(len(self.shown) / self.columns)
-        return max(0, rows * self.high - self.winfo_height())
+        """How far the wall scrolls. The last row can be brought clear of the controls."""
+        if not self.shown:
+            return 0
+        _x, y, _w, h = self.places[-1]
+        beyond = y + h - self.winfo_height()
+        return beyond + round(100 * self.scale) if beyond > self.scale else 0
 
     def _visible(self):
-        first = int(self.offset // self.high) * self.columns
-        last = (int((self.offset + self.winfo_height()) // self.high) + 1) * self.columns
-        return range(max(0, first), min(len(self.shown), last))
+        if not self.shown:
+            return range(0)
+        first = max(0, bisect_right(self.tops, self.offset) - 1)
+        last = max(first, bisect_right(self.tops, self.offset + self.winfo_height()) - 1)
+        return range(self.lines[first][0], self.lines[last][-1] + 1)
 
     def _spot(self, index):
-        row, column = divmod(index, self.columns)
-        return self.left + column * self.cell, row * self.high - round(self.offset)
+        return self.places[index][0], self.places[index][1] - round(self.offset)
 
     def _render(self):
         if not self.shown:
             return
-        visible = self._visible()
+        visible, fresh = self._visible(), False
         for index in [i for i in self.items if i not in visible]:
             self.delete(self.items.pop(index))
             self.pictures.pop(index, None)
@@ -341,7 +207,10 @@ class PhotoWall(tk.Canvas):
             else:
                 self.items[index] = self.create_image(x, y, anchor="nw")
                 self._draw(index)
+                fresh = True
             self._want(tile)
+        if fresh:
+            self.tag_raise("over")
         furthest = self._furthest()
         if furthest:
             height, thick = self.winfo_height(), round(5 * self.scale)
@@ -357,17 +226,17 @@ class PhotoWall(tk.Canvas):
 
     # ---- thumbnails
     def _want(self, tile):
-        side = self.cell - self.gap
-        if self.picking:
-            return      # the squares are there already
-        if tile.loading or tile.broken or (tile.thumb and tile.thumb.width >= side):
+        size = self._size_of(tile)
+        if tile.loading or tile.broken or not size:
+            return
+        if tile.thumb and tile.thumb.width >= size[0] * .97 and tile.thumb.height >= size[1] * .97:
             return      # a smaller thumbnail is loaded again, so that it stays sharp
         if self.converting and not tile.output:
             return      # leave the processor to the conversion
         tile.loading = True
         # A finished photo is a JPEG, which is quick to load.
-        load = ((lambda: load_still(tile.output, (side, side), True)) if tile.output else
-                (lambda: load_thumb(tile.photo, tile.video, side)))
+        load = ((lambda: load_still(tile.output, size, True)) if tile.output else
+                (lambda: load_thumb(tile.photo, tile.video, size)))
         near = lambda: any(t is tile for t in [self.shown[i] for i in self._visible() if i < len(self.shown)])
 
         def done(picture):
@@ -398,17 +267,17 @@ class PhotoWall(tk.Canvas):
                 return index
         return None
 
+    def _size_of(self, tile):
+        index = self._index(tile)
+        return self.places[index][2:] if index is not None else None
+
     def _redraw(self, tile):
         index = self._index(tile)
         if index is not None:
             self._draw(index)
 
     def _draw(self, index, frame=None):
-        if self.picking:
-            self._draw_pick(index)
-            return
-        tile, now = self.shown[index], time.monotonic()
-        side = self.cell - self.gap
+        tile, now, size = self.shown[index], time.monotonic(), self.places[index][2:]
         lit, glow = tile.lit, 0.0
         if tile.fade:
             start, end, begun, seconds = tile.fade
@@ -419,65 +288,29 @@ class PhotoWall(tk.Canvas):
             glow = (1 - t) ** 2 if 0 <= t < 1 else 0.0
         picture = frame or tile.thumb
         if picture is None:
-            picture = Image.new("RGB", (side, side), RAISED if lit > .5 else PANEL)
-        elif picture.size != (side, side):
-            picture = picture.resize((side, side), Image.Resampling.BILINEAR)
+            picture = Image.new("RGB", size, WAITING)
+        else:
+            picture = fill(picture, size)
         if lit < 1:
             waiting = Image.blend(Image.new("RGB", picture.size), ImageOps.grayscale(picture).convert("RGB"), .3)
             picture = Image.blend(waiting, picture, lit)
         if glow:
             picture = Image.blend(picture, Image.new("RGB", picture.size, "#FFF3DA"), glow * .4)
-        radius = round(8 * self.scale)
-        out = Image.new("RGB", (side, side), BLACK)
-        out.paste(picture, mask=rounded_mask(side, side, radius))
-        if lit > .5:
-            self._badges(out, tile, side)
-        self.pictures[index] = ImageTk.PhotoImage(out, master=self)
+        if lit > .5 and (tile.hdr or tile.status):
+            picture = picture.copy()
+            self._badges(picture, tile)
+        self.pictures[index] = ImageTk.PhotoImage(picture, master=self)
         self.itemconfigure(self.items[index], image=self.pictures[index])
 
-    def _draw_pick(self, index):
-        pick, s = self.shown[index], self.scale
-        wide, high = self.cell - self.gap, self.high - self.gap
-        inset = round(8 * s) if self.circles else 0
-        shape = wide - 2 * inset, high - 2 * inset
-        mask = rounded_mask(*shape, shape[0] // 2 if self.circles else round(8 * s))
-        picture = pick.look.resize(shape, Image.Resampling.LANCZOS)
-        if not pick.picked:
-            picture = Image.blend(Image.new("RGB", shape), ImageOps.grayscale(picture).convert("RGB"), .4)
-        out = Image.new("RGB", (wide, high), BLACK)
-        if pick.top and pick.picked and self.circles:       # a gold ring around the best
-            out.paste(GOLD, (0, 0, wide, high), rounded_mask(wide, high, wide // 2))
-            edge = round(3 * s)
-            out.paste(BLACK, (edge, edge, wide - edge, high - edge), rounded_mask(wide - 2 * edge, high - 2 * edge, wide // 2 - edge))
-        out.paste(picture, (inset, inset), mask)
-        size = round(26 * s)
-        x, y = self._tick_middle()
-        out.paste(_tick_badge(size, pick.picked), (x - size // 2, y - size // 2), rounded_mask(size, size, size // 2))
-        if pick.top and pick.picked:
-            label = _top_badge(round(76 * s), round(24 * s))
-            at = ((wide - label.width) // 2, high - label.height) if self.circles else (round(10 * s), round(10 * s))
-            out.paste(label, at, rounded_mask(*label.size, label.height // 2))
-        self.pictures[index] = ImageTk.PhotoImage(out, master=self)
-        self.itemconfigure(self.items[index], image=self.pictures[index])
-
-    def _tick_middle(self):
-        """Where the tick is on a pick: in the corner, or on the edge of the circle."""
-        wide = self.cell - self.gap
-        if self.circles:
-            away = round(wide / 2 * .72)
-            return wide // 2 + away, wide // 2 - away
-        return wide - round(23 * self.scale), round(23 * self.scale)
-
-    def _badges(self, out, tile, side):
+    def _badges(self, out, tile):
         s = self.scale
         pad, size = round(8 * s), round(20 * s)
         if tile.status == "problem" or (tile.status and self.mark_done):
-            good = tile.status == "done"
-            at = (side - pad - size, side - pad - size)
-            out.paste(_status_badge(size, good), at, rounded_mask(size, size, size // 2))
+            out.paste(status_badge(size, tile.status == "done"), (out.width - pad - size, pad),
+                      rounded_mask(size, size, size // 2))
         if tile.hdr:
             w, h = round(38 * s), size
-            out.paste(_hdr_badge(w, h), (pad, side - pad - h), rounded_mask(w, h, round(6 * s)))
+            out.paste(_hdr_badge(w, h), (pad, out.height - pad - h), rounded_mask(w, h, round(4 * s)))
 
     # ---- lights
     def lights_down(self):
@@ -489,7 +322,7 @@ class PhotoWall(tk.Canvas):
             tile.loading = tile.arriving = False
             tile.status, tile.message, tile.output, tile.hdr = "", "", "", False
             if self.motion and index in visible:
-                tile.fade = (tile.lit, UNLIT, now + (index % self.columns) * .03, .5)
+                tile.fade = (tile.lit, UNLIT, now + self.places[index][0] / self.winfo_width() * .25, .5)
                 self.active.add(tile)
             tile.lit = UNLIT
         self._stop_clip()
@@ -510,10 +343,10 @@ class PhotoWall(tk.Canvas):
             self._ignite(tile)
         if follow and time.monotonic() - self.touched > 4:
             try:
-                row = self.shown.index(tile) // self.columns
+                index = self.shown.index(tile)
             except ValueError:
                 return
-            self.target = min(self._furthest(), max(0, (row + 1.5) * self.high - self.winfo_height()))
+            self.target = min(self._furthest(), max(0, self.places[index][1] + self.row * 2.4 - self.winfo_height()))
         self._run()
 
     def _ignite(self, tile):
@@ -584,27 +417,35 @@ class PhotoWall(tk.Canvas):
             self.tick_timer = self.after(1000 // CLIP_FPS, self._tick)
 
     # ---- live photos under the pointer
-    def _at(self, x, y):
-        column, row = int((x - self.left) // self.cell), int((y + self.offset) // self.high)
-        index = row * self.columns + column
-        return index if 0 <= column < self.columns and 0 <= index < len(self.shown) else None
+    def _at(self, event):
+        if not self.shown or not event:
+            return None
+        y = event.y + self.offset
+        line = bisect_right(self.tops, y) - 1
+        for index in self.lines[line] if line >= 0 else ():
+            left, top, wide, high = self.places[index]
+            if left <= event.x < left + wide and y < top + high:
+                return index
+        return None
 
-    def _point(self, event):
-        index = self._at(event.x, event.y) if event else None
-        self.configure(cursor="hand2" if index is not None else "")
+    def pointed_at(self, event):
+        index = self._at(event)
+        if event:
+            self.configure(cursor="hand2" if index is not None else "")
         tile = self.shown[index] if index is not None else None
         if tile is self.pointed:
             return
         self._stop_clip()
         self.pointed = tile
-        if tile and not self.converting and not self.picking:
+        if tile and not self.converting:
             self.hover_timer = self.after(HOVER_DELAY, self._start_clip)
 
     def _start_clip(self):
         self.hover_timer = None
-        side = self.cell - self.gap
-        self.clip, self.clip_start = Clip(self.pointed.video, (side, side), True), 0.0
-        self._run()
+        size = self._size_of(self.pointed)
+        if size:
+            self.clip, self.clip_start = Clip(self.pointed.video, size, True), 0.0
+            self._run()
 
     def _stop_clip(self):
         if self.hover_timer:
@@ -628,13 +469,12 @@ class PhotoWall(tk.Canvas):
         return True
 
     # ---- mouse and keyboard
-    def _press(self, event):
-        self.focus_set()
+    def pressed(self, event):
         self.drag = None
         if self._furthest() and event.x > self.winfo_width() - round(14 * self.scale):
             self.drag = event.y, self.target
 
-    def _pull(self, event):
+    def pull(self, event):
         if self.drag:
             start, target = self.drag
             height, furthest = self.winfo_height(), self._furthest()
@@ -642,36 +482,32 @@ class PhotoWall(tk.Canvas):
             self.target = min(furthest, max(0, target + (event.y - start) * (height + furthest) / height))
             self._run()
 
-    def _release(self, event):
+    def released(self, event):
         if not self.drag:
-            index = self._at(event.x, event.y)
-            if index is not None and self.picking and self._on_tick(index, event):
-                self._toggle(index)
-            else:
-                self._open(index)
+            self._open(self._at(event))
         self.drag = None
 
-    def _on_tick(self, index, event):
-        (x, y), (across, down) = self._spot(index), self._tick_middle()
-        reach = round(24 * self.scale)      # larger than the tick, so it is easy to hit
-        return abs(event.x - x - across) < reach and abs(event.y - y - down) < reach
+    def entered(self, _key):
+        self._open(self.cursor)
 
-    def _toggle(self, index):
-        if index is None:
-            return
-        tile = self.shown[index]
-        tile.picked = not tile.picked
-        self._redraw(tile)
-        if self.on_pick:
-            self.on_pick()
+    def _beside(self, step):
+        return min(len(self.shown) - 1, max(0, self.cursor + step))
+
+    def _above(self, step):
+        """The photo nearest to this one, some rows up or down."""
+        line = next(n for n, line in enumerate(self.lines) if self.cursor in line)
+        middle = self.places[self.cursor][0] + self.places[self.cursor][2] / 2
+        line = min(len(self.lines) - 1, max(0, line + step))
+        return min(self.lines[line], key=lambda i: abs(self.places[i][0] + self.places[i][2] / 2 - middle))
 
     def _move(self, step):
         if not self.shown:
             return
-        self.cursor = 0 if self.cursor is None else min(len(self.shown) - 1, max(0, self.cursor + step))
-        top = self.cursor // self.columns * self.high
+        self.cursor = 0 if self.cursor is None else step()
+        _x, top, _w, high = self.places[self.cursor]
+        clear = round(100 * self.scale)     # not under the headline or the controls
         self.touched = time.monotonic()
-        self.target = min(top, max(self.target, top + self.high - self.winfo_height()))
+        self.target = min(self._furthest(), max(0, min(top - clear, max(self.target, top + high + clear - self.winfo_height()))))
         self._place_ring()
         self._run()
 
@@ -679,9 +515,11 @@ class PhotoWall(tk.Canvas):
         if self.cursor is None or self.focus_displayof() is not self:
             return
         x, y = self._spot(self.cursor)
-        self.coords(self.ring, x, y, x + self.cell - self.gap, y + self.high - self.gap)
+        wide, high = self.places[self.cursor][2:]
+        self.coords(self.ring, x + 1, y + 1, x + wide - 1, y + high - 1)
         self.itemconfigure(self.ring, state="normal")
         self.tag_raise(self.ring)
+        self.tag_raise("over")
 
     def _open(self, index):
         if index is not None and self.on_open:
@@ -689,32 +527,312 @@ class PhotoWall(tk.Canvas):
             self.on_open(index)
 
 
-@lru_cache(maxsize=None)
-def _tick_badge(size, picked):
-    if picked:
-        return _status_badge(size, True)
-    big = size * 4
-    image = Image.new("RGB", (big, big), INK)
-    edge = round(big * .09)
-    ImageDraw.Draw(image).ellipse((edge, edge, big - edge, big - edge), fill=PANEL)
-    return image.resize((size, size), Image.Resampling.LANCZOS)
+class PickStage(Surface):
+    """The best photos: one large, the way it will look when it is used, and all of them in a strip."""
+
+    def __init__(self, parent, loader, *, scale, on_open, on_pick):
+        super().__init__(parent, scale)
+        self.loader, self.on_open, self.on_pick = loader, on_open, on_pick
+        self.shown, self.at, self.circles = [], 0, True
+        self.hero = 0, 0, 0, 0
+        self.first, self.thumbs = 0, []     # the strip: its first photo, and (index, x) of each
+        self.sharp = {}         # looks loaded again at the size they are shown
+        self.hero_item = self.create_image(0, 0, anchor="nw")
+        self.pictures, self.strip_items = [], []
+        self.why = self.create_text(0, 0, anchor="nw", fill=INK, font=(TITLE, 12), tags="over")
+        self.side = round(64 * scale)
+        for key, step in (("Left", -1), ("Right", 1), ("Up", -1), ("Down", 1)):
+            self.bind(f"<{key}>", lambda _e, step=step: self.go(self.at + step))
+        self.bind("<MouseWheel>", lambda e: self.go(self.at + (-1 if e.delta > 0 else 1)))
+        self.bind("<Button-4>", lambda _e: self.go(self.at - 1))
+        self.bind("<Button-5>", lambda _e: self.go(self.at + 1))
+
+    def show(self, picks, circles):
+        self.shown, self.circles = list(picks), circles
+        self.at = self.first = 0
+        self.sharp.clear()
+        self.arrange()
+
+    def go(self, index):
+        if self.shown:
+            self.at = min(len(self.shown) - 1, max(0, index))
+            self.arrange()
+
+    def toggle(self, index):
+        self.shown[index].picked = not self.shown[index].picked
+        self.on_pick()
+        self._draw()
+
+    # ---- where everything goes
+    def arrange(self):
+        super().arrange()
+        self._draw()
+
+    def _arrange_words(self, width, height, room):
+        px, edge = self.px, self.margin
+        top, foot = px(84), px(128)
+        high = height - top - foot
+        wide = high if self.circles else round(high * 3 / 4)
+        self.hero = (width - wide) // 2, top, wide, high
+        super()._arrange_words(width, height, room)
+        beside = max(px(170), self.hero[0] - edge - px(18)) if self.shown else room
+        self.itemconfigure(self.words_item, width=beside, fill=MUTED)
+        box = self.bbox(self.words_item)
+        self.coords(self.why, edge + px(2), (box[3] if box else top) + px(18))
+        self.itemconfigure(self.why, width=beside, text=self.shown[self.at].words if self.shown else "")
+        for name, item in (("top", self.top_shade), ("low", self.low_shade)):      # it is black here already
+            self._show_shade(name, item, 1, 1, 0)
+
+    def _draw(self):
+        for item in self.strip_items:
+            self.delete(item)
+        self.pictures, self.strip_items, self.thumbs = [], [], []
+        if not self.shown or self.hero[3] < 50:
+            self.itemconfigure(self.hero_item, image="")
+            return
+        x, y, wide, high = self.hero
+        self._put(self.hero_item, self._hero_picture(self.shown[self.at], wide, high), x, y)
+        step, width = self.side + self.px(10), self.winfo_width()
+        right = min((c.x for c in self.dock if c.shown), default=width) - self.px(20)
+        room = max(1, (right - self.margin + self.px(10)) // step)
+        self.first = min(max(0, len(self.shown) - room), max(self.at - room + 1, min(self.at, self.first)))
+        for number, index in enumerate(range(self.first, min(len(self.shown), self.first + room))):
+            left = self.margin + number * step
+            item = self.create_image(0, 0, anchor="nw")
+            self.strip_items.append(item)
+            self.thumbs.append((index, left))
+            self._put(item, self._thumb_picture(index), left, self._strip_top())
+        self.tag_raise("over")
+
+    def _strip_top(self):
+        return self.winfo_height() - self.px(100)
+
+    def _put(self, item, picture, x, y):
+        self.pictures.append(ImageTk.PhotoImage(picture, master=self))
+        self.itemconfigure(item, image=self.pictures[-1])
+        self.coords(item, x, y)
+
+    def _framed(self, picture, size, line, edge, gap):
+        """A picture as a circle or a rectangle, maybe with a line around it."""
+        wide, high = size
+        out = Image.new("RGB", size, BLACK)
+        round_it = (lambda w, h: rounded_mask(w, h, w // 2)) if self.circles else (lambda w, h: Image.new("L", (w, h), 255))
+        if line:
+            out.paste(line, (0, 0, wide, high), round_it(wide, high))
+            out.paste(BLACK, (edge, edge, wide - edge, high - edge), round_it(wide - 2 * edge, high - 2 * edge))
+        inside = wide - 2 * (edge + gap), high - 2 * (edge + gap)
+        out.paste(fill(picture, inside, Image.Resampling.LANCZOS), (edge + gap, edge + gap), round_it(*inside))
+        return out
+
+    def _hero_picture(self, pick, wide, high):
+        look = self.sharp.get(id(pick), pick.look)
+        if look is pick.look and pick.shown and look.height < high * .97:
+            self._sharpen(pick, (wide, high))
+        out = self._framed(look if pick.picked else _dimmed(look), (wide, high), GOLD if pick.picked else LINE,
+                           max(1, self.px(2)), self.px(6))
+        size, (x, y) = self.px(40), self._tick(wide, high)
+        out.paste(tick_badge(size, pick.picked), (x - size // 2, y - size // 2), rounded_mask(size, size, size // 2))
+        return out
+
+    def _tick(self, wide, high):
+        if self.circles:        # on the edge of the circle
+            return round(wide * (.5 + .354)), round(high * (.5 - .354))
+        return wide - self.px(38), self.px(38)
+
+    def _thumb_picture(self, index):
+        pick, side = self.shown[index], self.side
+        out = self._framed(pick.look if pick.picked else _dimmed(pick.look), (side, side), GOLD if index == self.at else None,
+                           max(1, self.px(2)), self.px(3))
+        size = self.px(20)
+        out.paste(tick_badge(size, pick.picked), (side - size, 0), rounded_mask(size, size, size // 2))
+        return out
+
+    def _sharpen(self, pick, size):
+        """The looks are small, to save memory. Show this one from the photo itself."""
+        self.sharp[id(pick)] = pick.look
+        here = lambda: any(p is pick for p in self.shown)
+
+        def done(picture):
+            if picture is SKIPPED or picture is None or not here():
+                return
+            self.sharp[id(pick)] = picture
+            if self.shown[self.at] is pick:
+                self._draw()
+
+        source = pick.output if pick.output and not Path(pick.photo).is_file() else pick.photo
+        self.loader.add(here, lambda: load_crop(source, pick.shown, size), done)
+
+    # ---- mouse and keyboard
+    def _under(self, event):
+        """(what, index): the hero, its tick, a photo in the strip, or that one's tick."""
+        x, y, wide, high = self.hero
+        if not self.shown or not event:
+            return None, None
+        if x <= event.x < x + wide and y <= event.y < y + high:
+            across, down = self._tick(wide, high)
+            near = abs(event.x - x - across) < self.px(28) and abs(event.y - y - down) < self.px(28)
+            return "tick" if near else "hero", self.at
+        top = self._strip_top()
+        for index, left in self.thumbs:
+            if left <= event.x < left + self.side and top <= event.y < top + self.side:
+                corner = event.x > left + self.side - self.px(24) and event.y < top + self.px(24)
+                return "tick" if corner else "photo", index
+        return None, None
+
+    def pointed_at(self, event):
+        if event:
+            self.configure(cursor="hand2" if self._under(event)[0] else "")
+
+    def released(self, event):
+        what, index = self._under(event)
+        if what == "tick":
+            self.toggle(index)
+        elif what == "photo":
+            self.go(index)
+        elif what == "hero":
+            self.on_open(index)
+
+    def entered(self, key):
+        if self.shown and key == "space":
+            self.toggle(self.at)
+        elif self.shown:
+            self.on_open(self.at)
 
 
-@lru_cache(maxsize=None)
-def _top_badge(width, height):
-    image = Image.new("RGB", (width, height), GOLD)
-    ImageDraw.Draw(image).text((width / 2, height / 2), "Top pick", font=badge_font(round(height * .54)),
-                               fill="#1B1408", anchor="mm")
+def _dimmed(picture):
+    return Image.blend(Image.new("RGB", picture.size), ImageOps.grayscale(picture).convert("RGB"), .4)
+
+
+class StartScreen(Surface):
+    """An invitation: a Live Photo of a golden evening, in its rings of dots."""
+
+    def __init__(self, parent, *, scale, motion):
+        super().__init__(parent, scale)
+        self.motion, self.dots, self.sizes, self.timer = motion, [], None, None
+        self.sun_item = self.create_image(0, 0)
+        for item in (self.top_shade, self.low_shade, self.glass_item):
+            self.delete(item)
+
+    def resized(self):
+        width, height = self.winfo_width(), self.winfo_height()
+        if (width, height) != self.sizes and width > 10:
+            self.sizes = width, height
+            self._draw_mark(width, height)
+        self.arrange()
+
+    def _draw_mark(self, width, height):
+        size = round(min(height * .47, width * .32))
+        x, y = round(width * .755), round(height * .5)
+        self.sun = ImageTk.PhotoImage(on(BLACK, golden_evening(size)), master=self)
+        self.itemconfigure(self.sun_item, image=self.sun)
+        self.coords(self.sun_item, x, y)
+        for dot in self.dots:
+            self.delete(dot)
+        self.dots = []
+        self.dot_pictures = {}
+        for name, across, colour in (("near", 4, "#7C6B4C"), ("far", 6, GOLD), ("lit", 6, INK)):
+            wide = max(3, round(across * self.scale))
+            self.dot_pictures[name] = ImageTk.PhotoImage(on(BLACK, pill(wide, wide, colour)), master=self)
+        for name, count, radius in (("near", 60, size * .78), ("far", 88, size * 1.1)):
+            for i in range(count):
+                turn = 2 * math.pi * i / count - math.pi / 2
+                self.dots.append(self.create_image(x + radius * math.cos(turn), y + radius * math.sin(turn),
+                                                   image=self.dot_pictures[name], tags=("dot", name)))
+        self.tag_raise("over")
+
+    def appear(self):
+        """The rings light up once, when the window opens."""
+        if not self.motion or not self.dots:
+            return
+        near, far = self.find_withtag("near"), self.find_withtag("far")
+        self.itemconfigure("dot", state="hidden")
+        begun = time.monotonic()
+
+        def step(done=0.0):
+            now = min(1.0, (time.monotonic() - begun) / .8)
+            for ring in (near, far):
+                for dot in ring[int(done * len(ring)):int(now * len(ring))]:
+                    self.itemconfigure(dot, state="normal")
+            if now < 1:
+                self.after(15, step, now)
+
+        step()
+
+    def glow(self, lit):
+        """Answer photos that are held over the window."""
+        if self.dots:
+            self.itemconfigure("far", image=self.dot_pictures["lit" if lit else "far"])
+            self.itemconfigure("near", image=self.dot_pictures["far" if lit else "near"])
+
+    def invite(self, title, note, large):
+        self.itemconfigure(self.title_item, font=(TITLE, 46 if large else 32))
+        self.itemconfigure(self.words_item, fill=MUTED)
+        self.say(title, note)
+
+    def arrange(self):
+        """Everything stands bottom left, upwards from the button."""
+        width, height = self.winfo_width(), self.winfo_height()
+        if width < 10:
+            return
+        px, edge = self.px, self.px(48)
+        room = round(width * .755 - min(height * .47, width * .32) * .5 - edge - px(30))
+        y = height - px(52)
+        for control in self.dock:
+            y -= control.box[1]
+            control.place(edge, y)
+        self.itemconfigure(self.words_item, text=self.words, width=min(room, px(400)), anchor="sw")
+        self.coords(self.words_item, edge + px(2), y - px(28))
+        self.itemconfigure(self.title_item, text=self.title, width=room, anchor="sw")
+        box = self.bbox(self.words_item)
+        self.coords(self.title_item, edge, (box[1] if box else y - px(28)) - px(10))
+
+
+def golden_evening(size):
+    """A round picture of the sun over the sea, all in champagne gold."""
+    big = size * 2
+    image = Image.new("RGB", (big, big), "#0B0804")
+    glow = ImageOps.invert(Image.radial_gradient("L")).resize((round(big * 1.35),) * 2)
+    level, middle = round(big * .6), big // 2       # the horizon, and the sun above it
+    image.paste("#8A6A3C", (middle - glow.width // 2, level - round(big * .12) - glow.height // 2), glow.point(lambda v: round(v * .95)))
+    near = glow.resize((big,) * 2)
+    image.paste("#E9C98F", (0, level - round(big * .16) - big // 2), near.point(lambda v: round(max(0, v - 90) * 1.1)))
+    draw = ImageDraw.Draw(image)
+    across, up = round(big * .135), level - round(big * .16)
+    draw.ellipse((middle - across, up - across, middle + across, up + across), fill="#FFF6E2")
+    sea = Image.new("RGB", (big, big - level), "#1A130A")
+    image.paste(sea, (0, level), Image.linear_gradient("L").resize((big, big - level)).point(lambda v: 175 + round(v * .3)))
+    count = 13
+    for i in range(count):          # the sun on the water
+        y = level + round((big - level) * (i + .7) / count * .86)
+        wide = across * (1.02 - .055 * i) * (1 if i % 2 else .72)
+        shift = across * (.16 if i % 3 == 1 else -.12 if i % 3 == 2 else 0)
+        high = max(1, round(big * .0055))
+        shine = 1 - i / count * .72
+        colour = tuple(round(26 + (c - 26) * shine) for c in (246, 219, 166))
+        draw.rounded_rectangle((middle + shift - wide, y - high, middle + shift + wide, y + high), high, fill=colour)
+    image = image.resize((size, size), Image.Resampling.LANCZOS)
+    image.putalpha(rounded_mask(size, size, size // 2))
     return image
 
 
 @lru_cache(maxsize=None)
-def _status_badge(size, good):
+def tick_badge(size, picked):
+    if picked:
+        return status_badge(size, True)
+    big = size * 4
+    image = Image.new("RGB", (big, big), INK)
+    edge = round(big * .08)
+    ImageDraw.Draw(image).ellipse((edge, edge, big - edge, big - edge), fill=BLACK)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=None)
+def status_badge(size, good):
     big = size * 4
     image = Image.new("RGB", (big, big), GOLD if good else RED)
     draw, u = ImageDraw.Draw(image), big / 20
     if good:
-        draw.line([(5.8 * u, 10.4 * u), (8.8 * u, 13.4 * u), (14.4 * u, 7 * u)], fill="#1B1408", width=round(2 * u), joint="curve")
+        draw.line([(5.8 * u, 10.4 * u), (8.8 * u, 13.4 * u), (14.4 * u, 7 * u)], fill=ON_GOLD, width=round(2 * u), joint="curve")
     else:
         draw.line([(10 * u, 5 * u), (10 * u, 11.4 * u)], fill="#2A0B05", width=round(2.2 * u))
         draw.ellipse((8.8 * u, 13.2 * u, 11.2 * u, 15.6 * u), fill="#2A0B05")
@@ -723,7 +841,7 @@ def _status_badge(size, good):
 
 @lru_cache(maxsize=None)
 def _hdr_badge(width, height):
-    image = Image.new("RGB", (width, height), "#1B1408")
+    image = Image.new("RGB", (width, height), BLACK)
     ImageDraw.Draw(image).text((width / 2, height / 2), "HDR", font=badge_font(round(height * .58)),
                                fill=GOLD_HOVER, anchor="mm")
     return image
@@ -743,13 +861,13 @@ class Viewer(tk.Frame):
         self.reveal_btn = Button(foot, "Show in folder", lambda: self.reveal(self.tiles[self.index]), scale=scale)
         words = tk.Frame(foot, bg=BLACK)
         words.pack(side="left", fill="x", expand=True)
-        self.name = tk.Label(words, bg=BLACK, fg=INK, font=("Segoe UI Semibold", 14), anchor="w")
+        self.name = tk.Label(words, bg=BLACK, fg=INK, font=(TITLE, 14), anchor="w")
         self.name.pack(fill="x")
-        self.note = tk.Label(words, bg=BLACK, fg=MUTED, font=("Segoe UI", 10), anchor="w", justify="left")
+        self.note = tk.Label(words, bg=BLACK, fg=MUTED, font=(TEXT, 10), anchor="w", justify="left")
         self.note.pack(fill="x")
         words.bind("<Configure>", lambda e: self.note.configure(wraplength=max(100, e.width - pad)))
         self.stage = tk.Canvas(self, bg=BLACK, highlightthickness=0, bd=0, takefocus=1)
-        self.stage.pack(fill="both", expand=True, padx=pad, pady=(pad, 0))
+        self.stage.pack(fill="both", expand=True)
         self.picture_item = self.stage.create_image(0, 0)
         self.stage.bind("<Button-1>", lambda _e: self.close())
         for key, step in (("<Left>", -1), ("<Right>", 1)):
