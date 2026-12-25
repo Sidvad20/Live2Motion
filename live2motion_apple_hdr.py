@@ -419,8 +419,12 @@ def reconstruct_apple_hdr_linear_rgba16f(
     output_dir: str | Path,
     *,
     tile_rows: int = 128,
+    keep_in_memory: bool = False,
 ) -> dict[str, Any]:
     """Reconstruct Apple's HDR rendition into linear P3/sRGB RGBA half-float.
+
+    With keep_in_memory, "hdr_rgba16f" is the pixel array instead of the path
+    of a raw file. That file is 8 bytes per pixel, about 100 MB for 12 MP.
 
     The source Apple SDR base JPEG is retained with its ICC profile. The raw
     HDR file is intended for libultrahdr's API-3 raw-HDR + compressed-SDR path.
@@ -512,30 +516,22 @@ def reconstruct_apple_hdr_linear_rgba16f(
     hdr_table = _hdr_half_float_table(headroom).ravel()
     sdr_pixels = np.asarray(primary_rgb, dtype=np.uint8)
     gain_pixels = np.asarray(gain_full, dtype=np.uint8)
-    rows_written = 0
     try:
         with base_part.open("rb") as check:
             if check.read(2) != bytes((0xFF, 0xD8)):
                 raise ValueError("Generated SDR base is not a valid JPEG")
-        with raw_part.open("wb") as stream:
-            for top in range(0, height, tile_rows):
-                bottom = min(height, top + tile_rows)
-                table_index = gain_pixels[top:bottom, :, None].astype(np.uint16)
-                table_index = (table_index << 8) | sdr_pixels[top:bottom]
-                rgba = np.empty((bottom - top, width, 4), dtype="<f2")
-                rgba[..., :3] = hdr_table[table_index]
-                rgba[..., 3] = 1.0
-                stream.write(rgba)
-                rows_written += bottom - top
-            stream.flush()
-
-        expected_bytes = width * height * 8
-        actual_bytes = raw_part.stat().st_size
-        if rows_written != height or actual_bytes != expected_bytes:
-            raise OSError(
-                f"Half-float output size mismatch: expected {expected_bytes}, wrote {actual_bytes}"
-            )
-        raw_part.replace(raw_path)
+        pixels = np.empty((height, width, 4), dtype="<f2")
+        pixels[..., 3] = 1.0
+        for top in range(0, height, tile_rows):
+            rows = slice(top, top + tile_rows)
+            table_index = gain_pixels[rows, :, None].astype(np.uint16) << 8
+            pixels[rows, :, :3] = hdr_table[table_index | sdr_pixels[rows]]
+        if not keep_in_memory:
+            with raw_part.open("wb") as stream:
+                stream.write(pixels)
+            if raw_part.stat().st_size != pixels.nbytes:
+                raise OSError("Half-float output was not written completely")
+            raw_part.replace(raw_path)
         base_part.replace(base_path)
     except Exception:
         raw_part.unlink(missing_ok=True)
@@ -558,7 +554,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
         "raw_pixel_format": "RGBAHalfFloat",
         "raw_endianness": "little",
         "raw_stride_pixels": width,
-        "raw_bytes": raw_path.stat().st_size,
+        "raw_bytes": pixels.nbytes,
         "gainmap_upsample_filter": "bicubic",
         "gainmap_transfer_decode": "Rec.709 EOTF",
         "sdr_transfer_decode": "sRGB EOTF",
@@ -570,11 +566,11 @@ def reconstruct_apple_hdr_linear_rgba16f(
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {
         "base_jpeg": str(base_path),
-        "hdr_rgba16f": str(raw_path),
+        "hdr_rgba16f": pixels if keep_in_memory else str(raw_path),
         "metadata_json": str(metadata_path),
         "width": width,
         "height": height,
-        "bytes": raw_path.stat().st_size,
+        "bytes": pixels.nbytes,
         "headroom": headroom,
         "color_gamut": color_gamut,
         "source_evidence": evidence.to_dict(),

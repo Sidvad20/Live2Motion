@@ -224,7 +224,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
             fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"M" * 24
             expected_output = requested_output
 
-            def fake_reconstruct(_photo, scratch):
+            def fake_reconstruct(_photo, scratch, **_kwargs):
                 scratch = Path(scratch)
                 scratch.mkdir(parents=True, exist_ok=True)
                 base = scratch / "base.jpg"
@@ -279,7 +279,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
             )
             fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"M" * 24
 
-            def fake_reconstruct(_photo, scratch):
+            def fake_reconstruct(_photo, scratch, **_kwargs):
                 scratch = Path(scratch)
                 scratch.mkdir(parents=True, exist_ok=True)
                 base, raw, meta = scratch / "base.jpg", scratch / "raw.bin", scratch / "meta.json"
@@ -407,6 +407,49 @@ class WorkflowTests(unittest.TestCase):
             manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
             pair = next(item for item in manifest["records"] if item["type"] == "pair")
             self.assertEqual(pair["status"], "already_converted")
+
+    def run_batch(self, base, jobs, fake_map):
+        """Run the workflow on fake pairs with the conversion pool replaced."""
+        root, out = base / "source", base / "output"
+        root.mkdir()
+        for index in range(jobs):
+            (root / f"IMG_{index:04d}.jpg").write_bytes(b"photo")
+            (root / f"IMG_{index:04d}.MOV").write_bytes(b"video")
+        pool = mock.MagicMock()
+        pool.return_value.__exit__.return_value = False
+        pool.return_value.__enter__.return_value.map = fake_map
+        with mock.patch.object(sys, "argv", ["live2motion.py", str(root), "-o", str(out)]), \
+             mock.patch.object(l2m, "find_ffmpeg", return_value="ffmpeg"), \
+             mock.patch.object(workflow, "ProcessPoolExecutor", pool), \
+             mock.patch.object(workflow, "verify_file"), \
+             mock.patch.object(workflow, "looks_complete", return_value=False), \
+             mock.patch.object(workflow, "write_reports", wraps=workflow.write_reports) as reports:
+            try:
+                workflow.main()
+            finally:
+                manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
+        return reports.call_count, manifest["records"]
+
+    def test_reports_are_not_rewritten_for_every_photo(self):
+        with tempfile.TemporaryDirectory() as td:
+            writes, records = self.run_batch(
+                Path(td), 50, lambda _job, todo, chunksize: (("OK", job[0], "", {}) for job in todo)
+            )
+        self.assertEqual(len(records), 50)
+        self.assertLess(writes, 10)
+
+    def test_finished_photos_are_reported_after_an_unexpected_error(self):
+        def crash_after_three(_job, todo, chunksize):
+            for job in todo[:3]:
+                yield "OK", job[0], "", {}
+            raise RuntimeError("worker died")
+
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaisesRegex(RuntimeError, "worker died"):
+                self.run_batch(Path(td), 5, crash_after_three)
+            manifest = json.loads(
+                (Path(td) / "output" / "conversion_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest["records"]), 3)
 
     def test_manifest_merge_preserves_prior_records(self):
         previous = [{"type": "pair", "photo": "a.jpg", "video": "a.MOV", "status": "converted"}]

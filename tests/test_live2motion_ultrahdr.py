@@ -66,7 +66,7 @@ class UltraHdrAdapterTests(unittest.TestCase):
             def fake_run(command, **_kwargs):
                 output.write_bytes(bytes((0xFF, 0xD8)) + b"x" * 1200)
                 return type("Completed", (), {
-                    "returncode": 0, "stdout": "OK libultrahdr=1.5.1", "stderr": ""
+                    "returncode": 0, "stdout": b"OK libultrahdr=1.5.1", "stderr": b""
                 })()
 
             with mock.patch.object(adapter.subprocess, "run", side_effect=fake_run) as run:
@@ -76,6 +76,32 @@ class UltraHdrAdapterTests(unittest.TestCase):
             self.assertEqual(result["width"], 4)
             self.assertFalse(result["motion_photo_packaged"])
             self.assertEqual(result["output_jpeg"], str(output))
+            self.assertEqual(run.call_count, 1)
+
+    def test_pipes_in_memory_pixels_to_the_bridge(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            base, _raw, meta, output, bridge = self.make_assets(Path(td))
+            pixels = np.arange(4 * 4 * 4, dtype="<f2").reshape(4, 4, 4)
+
+            def fake_run(command, **kwargs):
+                self.assertEqual(command[command.index("--hdr-raw") + 1], "-")
+                self.assertEqual(bytes(kwargs["input"]), pixels.tobytes())
+                output.write_bytes(bytes((0xFF, 0xD8)) + b"x" * 1200)
+                return type("Completed", (), {
+                    "returncode": 0, "stdout": b"OK", "stderr": b""
+                })()
+
+            with mock.patch.object(adapter.subprocess, "run", side_effect=fake_run) as run:
+                adapter.encode_ultrahdr_from_reconstruction(
+                    base, pixels, meta, output, bridge_path=bridge
+                )
+                output.unlink()
+                with self.assertRaisesRegex(ValueError, "invalid size"):
+                    adapter.encode_ultrahdr_from_reconstruction(
+                        base, pixels[:2], meta, output, bridge_path=bridge
+                    )
             self.assertEqual(run.call_count, 1)
 
     def test_refuses_to_overwrite_existing_output(self):

@@ -42,7 +42,6 @@ jobs:
           foreach ($v in @("main", $base), @("new", $here), @("main", $base), @("new", $here)) {
             $b = "$($v[1])/build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe"
             Write-Host "PROF $($v[0])"
-            python $here/perf_tmp/prof.py $v[1] pug.heic | Select-String "seconds|0\.[0-9]+ |PROF"
             python $here/perf_tmp/stages.py $v[1] pug.heic clip.mov $b "$($v[0])"
-            python $here/perf_tmp/batch.py "$($v[0])/exe" pug.heic clip.mov 16 4,8 "$($v[1])/dist/Live2Motion/Live2Motion.exe" --l2m-worker
+            python $here/perf_tmp/batch.py "$($v[0])/exe" pug.heic clip.mov 24 4 "$($v[1])/dist/Live2Motion/Live2Motion.exe" --l2m-worker
           }

@@ -22,7 +22,7 @@ for mode in ('sdr','hdr'):
         if i==1: first=T.get('TOTAL',[0])[0]; T.clear()
         d=tempfile.mkdtemp(dir=os.getcwd()); t=time.perf_counter()
         r=c.convert(Path(heic),Path(mov),Path(d)/'aMP.jpg',False,preserve_hdr=mode=='hdr',return_details=True)
-        T.setdefault('TOTAL',[]).append(time.perf_counter()-t); sz=os.path.getsize(r['output']); shutil.rmtree(d)
+        T.setdefault('TOTAL',[]).append(time.perf_counter()-t); sz=str(os.path.getsize(r['output']))+' sha '+__import__('hashlib').sha256(open(r['output'],'rb').read()).hexdigest()[:12]; shutil.rmtree(d)
     print('STAGE',label,mode,r['image_mode'],r['hdr_warning'][-150:] if r['image_mode']!='ULTRA_HDR' else '',sz,'first photo',round(first*1000),'ms')
     for k,v in T.items(): print(f'STAGE    {k:40s}{sum(v)/N*1000:8.0f} ms/photo')
     T.clear()

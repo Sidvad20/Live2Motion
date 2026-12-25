@@ -149,6 +149,20 @@ class AppleLinearReconstructionTests(unittest.TestCase):
         self.assertAlmostEqual(float(result[0, 1, 0]), headroom, places=5)
         self.assertTrue(np.all(result[0, 1] >= result[0, 0]))
 
+    def test_lookup_table_matches_the_equation_for_every_input(self):
+        import numpy as np
+
+        headroom = 4.5051989182
+        gain, sdr = np.mgrid[0:256, 0:256].astype(np.uint8)
+        # Transposed and coloured, so values are not laid out as in the table.
+        rgb = np.stack([sdr.T, gain.T, 255 - sdr.T], axis=-1)
+        expected = apple.reconstruct_apple_hdr_pixels(rgb, gain.T, headroom).astype("<f2")
+        table = apple._hdr_half_float_table(headroom)
+        actual = table[gain.T[..., None], rgb]
+        # Powers may round differently between SIMD paths: allow one half-float step.
+        steps = np.abs(actual.view("<u2").astype(int) - expected.view("<u2").astype(int))
+        self.assertLessEqual(int(steps.max()), 1)
+
     def test_reconstruction_rejects_invalid_shapes_and_headroom(self):
         import numpy as np
 
@@ -196,7 +210,12 @@ class AppleHdrRawAssetTests(unittest.TestCase):
                 result = apple.reconstruct_apple_hdr_linear_rgba16f(
                     source, scratch, tile_rows=2
                 )
+                in_memory = apple.reconstruct_apple_hdr_linear_rgba16f(
+                    source, Path(td) / "memory", keep_in_memory=True
+                )
             raw = np.fromfile(result["hdr_rgba16f"], dtype="<f2").reshape(4, 4, 4)
+            np.testing.assert_array_equal(in_memory["hdr_rgba16f"], raw)
+            self.assertEqual(list((Path(td) / "memory").glob("*.bin*")), [])
             self.assertEqual(raw.shape, (4, 4, 4))
             self.assertTrue(np.all(raw[..., 3] == 1.0))
             expected = float(apple._linearize_srgb(np.array([128 / 255], dtype=np.float32))[0]) * result["headroom"]

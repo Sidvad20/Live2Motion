@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Batch orchestration, safe original archiving, and conversion reports."""
 import argparse
+import contextlib
 import csv
 import datetime
 import filecmp
@@ -331,6 +332,7 @@ def main():
         ))
         persist(force=False)
 
+
     todo = []
     for photo, mov, output, h264, use_samsung, preserve_hdr in jobs:
         if looks_complete(output, use_samsung):
@@ -342,33 +344,32 @@ def main():
         else:
             todo.append((photo, mov, output, h264, use_samsung, preserve_hdr))
 
-    try:
-        if todo:
-            with ProcessPoolExecutor(max_workers=args.workers) as executor:
-                for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
-                    mov, output, use_samsung = job[1], job[2], job[4]
-                    if status == "OK":
-                        try:
-                            verify_file(output, use_samsung)
-                        except Exception as exc:
-                            status, error = "FAIL", f"on-disk verification failed: {exc}"
-                    if status == "OK":
-                        converted += 1
-                        handle_success(photo, mov, output, conversion_info=conversion_info)
-                    else:
-                        failed += 1
-                        failures.append(f"{photo} - {error}")
-                        records.append(make_record("pair", photo, mov, output, "failed", error))
-                        persist(force=False)
-                        print(f"FAIL {photo} - {error}", flush=True)
-                    processed += 1
-                    if args.gui:
-                        print(f"PROGRESS {processed} {len(jobs)}", flush=True)
-                    elif processed % 25 == 0 or processed == len(jobs):
-                        print(f"  {processed}/{len(jobs)} processed", flush=True)
-    finally:
-        # Also after an unexpected error: finished photos must reach the reports.
-        persist()
+    if todo:
+        with ProcessPoolExecutor(max_workers=args.workers) as executor, contextlib.ExitStack() as on_exit:
+            on_exit.callback(persist)  # an unexpected error must not lose finished photos
+            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
+                mov, output, use_samsung = job[1], job[2], job[4]
+                if status == "OK":
+                    try:
+                        verify_file(output, use_samsung)
+                    except Exception as exc:
+                        status, error = "FAIL", f"on-disk verification failed: {exc}"
+                if status == "OK":
+                    converted += 1
+                    handle_success(photo, mov, output, conversion_info=conversion_info)
+                else:
+                    failed += 1
+                    failures.append(f"{photo} - {error}")
+                    records.append(make_record("pair", photo, mov, output, "failed", error))
+                    persist(force=False)
+                    print(f"FAIL {photo} - {error}", flush=True)
+                processed += 1
+                if args.gui:
+                    print(f"PROGRESS {processed} {len(jobs)}", flush=True)
+                elif processed % 25 == 0 or processed == len(jobs):
+                    print(f"  {processed}/{len(jobs)} processed", flush=True)
+
+    persist()
     write_unpaired(out_root, unmatched_photos, unmatched_movs, failures)
     summary = (f"Finished: {converted} converted, {already} already complete, {failed} failed, "
                f"{archived} original pairs archived, {archive_warnings} archive warnings, "

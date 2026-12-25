@@ -284,7 +284,7 @@ def convert(
                     raise FileExistsError(f"Refusing to overwrite existing Motion Photo: {out}")
 
                 reconstruction = reconstruct_apple_hdr_linear_rgba16f(
-                    photo, scratch / "reconstruction"
+                    photo, scratch / "reconstruction", keep_in_memory=True
                 )
                 ultrahdr_path = scratch / "primary_ultrahdr.jpg"
                 encode_ultrahdr_from_reconstruction(
