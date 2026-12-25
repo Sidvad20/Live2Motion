@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 env:
-  DELTA_BASE_VERSION: v1.5.5
+  DELTA_BASE_VERSION: v1.5.6
 
 jobs:
   build-delta:
@@ -137,6 +137,8 @@ jobs:
           make_latest: false
           body: |
             **Test build. Not a release.**
+
+            Contains the new app look (PR 12) and faster conversion of HDR photos with HDR video (PR 13). Please check that HDR photos made with it still show HDR and play motion in Google Photos and Samsung Gallery.
 
             Download the `Live2Motion-delta` ZIP, extract it to a new folder and run `Live2Motion.exe`. Keep your original photos and convert into a new, empty folder. Windows SmartScreen may warn because the exe is not signed. Third-party licence texts and notices are inside the ZIP.
 
