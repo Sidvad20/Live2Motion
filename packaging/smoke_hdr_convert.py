@@ -38,7 +38,11 @@ def main() -> int:
         subprocess.run(
             [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
              "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=2",
-             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src / "IMG_0001.MOV")],
+             # An HDR (HLG) HEVC video, so the tone-mapping filters are needed too.
+             "-vf", "format=yuv420p10le", "-c:v", "libx265", "-tag:v", "hvc1",
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+             "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+             str(src / "IMG_0001.MOV")],
             check=True,
         )
         ok = True
@@ -49,8 +53,11 @@ def main() -> int:
                 timeout=300)
             with (out / "conversion_report.csv").open(encoding="utf-8-sig", newline="") as stream:
                 row = next(csv.DictReader(stream))
-            passed = (result.returncode == 0 and row["image_mode"] == "ULTRA_HDR"
-                      and Path(row["output"]).is_file())
+            output = Path(row["output"])
+            passed = result.returncode == 0 and row["image_mode"] == "ULTRA_HDR" and output.is_file()
+            if passed and b"avc1" not in output.read_bytes():
+                passed = False
+                print("The video was not converted to H.264.")
             print("OK" if passed else "FAILED", name, result.returncode, row["status"],
                   row["image_mode"], row["message"])
             ok = ok and passed

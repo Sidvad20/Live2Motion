@@ -152,6 +152,8 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Installed runtime or FFmpeg self-test failed." }
           python packaging/smoke_onefile_convert.py "$dir\Live2Motion.exe"
           if ($LASTEXITCODE -ne 0) { throw "Installed app conversion smoke test failed." }
+          python packaging/smoke_hdr_convert.py "$dir\Live2Motion.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Installed app Ultra HDR smoke test failed." }
           # The installed app must not unpack itself on launch; that took 3-5 s here, this takes under 1 s.
           ./packaging/measure_startup.ps1 -Exe "$dir\Live2Motion.exe" -MaxSeconds 2.5
           Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
