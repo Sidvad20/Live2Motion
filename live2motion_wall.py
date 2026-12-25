@@ -104,6 +104,7 @@ class PhotoWall(Surface):
         super().__init__(parent, scale)
         self.loader, self.motion, self.on_open = loader, motion, on_open
         self.tiles, self.shown, self.places = [], [], []
+        self.near = frozenset()     # the photos on screen; the loader looks at this from its threads
         self.lines, self.tops = [], []      # the photos in each row, and where it starts
         self.items, self.pictures = {}, {}
         self.row = round(200 * scale)
@@ -157,6 +158,7 @@ class PhotoWall(Surface):
         width, height = self.winfo_width(), self.winfo_height()
         self._clear()
         if width < 10 or not self.shown:
+            self.near = frozenset()
             return
         self.places = hang([t.shape for t in self.shown], width, height, self.row, max(2, round(3 * self.scale)))
         self.lines, self.tops = [], []
@@ -196,6 +198,7 @@ class PhotoWall(Surface):
         if not self.shown:
             return
         visible, fresh = self._visible(), False
+        self.near = frozenset(self.shown[i] for i in visible)
         for index in [i for i in self.items if i not in visible]:
             self.delete(self.items.pop(index))
             self.pictures.pop(index, None)
@@ -237,7 +240,7 @@ class PhotoWall(Surface):
         # A finished photo is a JPEG, which is quick to load.
         load = ((lambda: load_still(tile.output, size, True)) if tile.output else
                 (lambda: load_thumb(tile.photo, tile.video, size)))
-        near = lambda: any(t is tile for t in [self.shown[i] for i in self._visible() if i < len(self.shown)])
+        near = lambda: tile in self.near
 
         def done(picture):
             tile.loading = False
@@ -529,6 +532,8 @@ class PhotoWall(Surface):
 
 class PickStage(Surface):
     """The best photos: one large, the way it will look when it is used, and all of them in a strip."""
+
+    dock_right = True
 
     def __init__(self, parent, loader, *, scale, on_open, on_pick):
         super().__init__(parent, scale)

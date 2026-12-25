@@ -395,6 +395,8 @@ class Surface(tk.Canvas):
     def px(self, value):
         return round(value * self.scale)
 
+    dock_right = False      # the controls along the bottom are in the middle otherwise
+
     # ---- what a kind of surface fills in
     def pointed_at(self, event): ...
     def pressed(self, event): ...
@@ -454,7 +456,7 @@ class Surface(tk.Canvas):
             inset, gap = px(10), px(10)
             wide = sum(c.box[0] for c in shown) + gap * (len(shown) - 1) + 2 * inset
             high = max(c.box[1] for c in shown) + 2 * inset
-            left, top = (width - wide) // 2, height - px(26) - high
+            left, top = width - edge - wide if self.dock_right else (width - wide) // 2, height - px(26) - high
             glass = left, top, wide, high
             x = left + inset
             for control in shown:
