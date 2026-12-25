@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from live2motion_motion_photo import (
+    _parse_motion_xmp,
     hybrid_motion_photo_filename,
     motion_photo_filename,
     verify_ultrahdr_hybrid_motion_photo,
@@ -182,7 +183,30 @@ class MotionPhotoWriterTests(unittest.TestCase):
             self.assertIn(b"Camera:MicroVideoOffset", data)
             self.assertIn(b"SEFH", data)
             self.assertTrue(data.endswith(b"SEFT"))
-            self.assertNotIn(b"Container:Directory", data)
+
+            # What a reader that only knows the container directory would find.
+            _camera, items = _parse_motion_xmp(data)
+            self.assertEqual([i["Semantic"] for i in items], ["Primary", "GainMap", "MotionPhoto"])
+            video_start = len(data) - int(items[2]["Length"])
+            self.assertEqual(data[video_start:video_start + len(fake_mp4())], fake_mp4())
+            gain_end = video_start - int(items[1]["Padding"])
+            gain_start = gain_end - int(items[1]["Length"])
+            self.assertEqual(data[gain_start:gain_end], FAKE_GAIN_MAP)
+
+            # The MPF index agrees on where the primary image ends.
+            entries = data.index(b"MPF\x00") + 4 + 26
+            self.assertEqual(struct.unpack_from(">I", data, entries + 4)[0], gain_start)
+
+    def test_hybrid_verifier_rejects_files_without_a_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image, video, output = root / "source.jpg", root / "v.mp4", root / "MVIMG_outMP.jpg"
+            image.write_bytes(fake_ultrahdr_jpeg())
+            video.write_bytes(fake_mp4())
+            write_ultrahdr_hybrid_motion_photo(image, video, output)
+            old = output.read_bytes().replace(b"Container:Directory", b"Container:Undefined")
+            with self.assertRaisesRegex(ValueError, "Directory is missing"):
+                verify_ultrahdr_hybrid_motion_photo(old)
 
     def test_hybrid_verifier_checks_google_offset_and_samsung_trailer(self):
         with tempfile.TemporaryDirectory() as td:

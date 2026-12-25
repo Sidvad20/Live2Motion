@@ -412,6 +412,25 @@ class HdrRerunTests(unittest.TestCase):
         self.run_workflow(self.base, "--preserve-hdr")
         self.assertEqual(len(list(self.motion.iterdir())), 2)
 
+    def test_samsung_hdr_file_google_photos_cannot_play_is_converted_again(self):
+        from live2motion_motion_photo import write_ultrahdr_hybrid_motion_photo
+        from test_live2motion_motion_photo import fake_ultrahdr_jpeg
+
+        image, clip = self.base / "u.jpg", self.base / "clip.mp4"
+        image.write_bytes(fake_ultrahdr_jpeg())
+        clip.write_bytes(simple_mp4())
+
+        def job(args):
+            write_ultrahdr_hybrid_motion_photo(image, clip, args[2])
+            return "OK", args[0], "", {"image_mode": "ULTRA_HDR", "hdr_requested": True, "hdr_detected": True}
+
+        old = self.motion / "MVIMG_IMG_1MP.jpg"
+        write_ultrahdr_hybrid_motion_photo(image, clip, old)
+        old.write_bytes(old.read_bytes().replace(b"Container:Directory", b"Container:Undefined"))
+        self.run_workflow(self.base, "--preserve-hdr", "--samsung", job=job)
+        self.assertTrue((self.motion / "MVIMG_IMG_1_2MP.jpg").is_file())
+        self.run_workflow(self.base, "--preserve-hdr", "--samsung")
+
     def test_photo_without_hdr_is_still_skipped(self):
         self.has_hdr = False
         self.run_workflow(self.base, "--preserve-hdr")

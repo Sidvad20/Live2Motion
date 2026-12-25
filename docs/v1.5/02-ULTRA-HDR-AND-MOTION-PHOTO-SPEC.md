@@ -142,6 +142,7 @@ The exact JPEG/MPF/GContainer composition must be implemented from the official 
 - Uses Google legacy Camera:MicroVideo, MicroVideoVersion, MicroVideoOffset and presentation timestamp fields.
 - Adds Samsung Camera:MotionPhoto metadata, the MotionPhoto_Data SEF record and SEFH/SEFT directory trailer.
 - The offset includes the Samsung footer bytes after the MP4.
+- For Ultra HDR, also writes a Container directory (Primary, GainMap, MotionPhoto). Google Photos does not play the video from the legacy fields alone. The MotionPhoto length runs to the end of the file, and the 24-byte SEF record header before the MP4 is GainMap padding.
 - Because the SEF footer follows the MP4, this is not strict Google Motion Photo 1.0. Google Photos recognition may be less reliable than the default Google-only layout.
 - Use this profile only for explicit Samsung-targeted testing; do not silently advertise it as the primary Google output.
 
