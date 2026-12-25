@@ -203,23 +203,34 @@ def _hdr_motion_xmp(
     ).encode("utf-8")
 
 
-def _without_apple_makernote(exif_payload: bytes) -> bytes:
-    """Blank Apple's private MakerNote, keeping its size so no offset moves.
+def _exif_without_iphone_names(exif_payload: bytes) -> bytes:
+    """Return an EXIF segment without the iPhone's names and MakerNote.
 
-    It ties the photo to a separate Live Photo video that no longer exists.
-    Camera, exposure, date and location fields are standard EXIF and stay.
+    The names are those of the camera, its lens and its software.
+
+    Samsung Gallery on a Galaxy S23 Ultra showed a Motion Photo as a still with
+    these fields and played it without them. Date, location and exposure stay.
     """
     from PIL import Image
 
+    original = b"\xff\xe1" + struct.pack(">H", len(exif_payload) + 2) + exif_payload
     exif = Image.Exif()
     try:
         exif.load(exif_payload)
-        note = exif.get_ifd(0x8769).get(0x927C)
+        details = exif.get_ifd(0x8769)
+        exif.get_ifd(0x8825)  # load the location, so it is written back
+        make = str(exif.get(0x010F, "")).strip("\x00 ")
+        note = details.get(0x927C)
+        if make != "Apple" and not (isinstance(note, bytes) and note.startswith(b"Apple iOS\x00")):
+            return original
+        for tag in (0x010F, 0x0110, 0x0131, 0x013C):  # Make, Model, Software, HostComputer
+            exif.pop(tag, None)
+        for tag in (0x927C, 0xA432, 0xA433, 0xA434):  # MakerNote, lens range, make and model
+            details.pop(tag, None)
+        payload = b"Exif\x00\x00" + exif.tobytes().removeprefix(b"Exif\x00\x00")
+        return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
     except Exception:
-        return exif_payload
-    if not isinstance(note, bytes) or not note.startswith(b"Apple iOS\x00"):
-        return exif_payload
-    return exif_payload.replace(note, bytes(len(note)), 1)
+        return original
 
 
 def _rebuild_ultrahdr(ultrahdr_jpeg: bytes, make_xmp) -> bytes:
@@ -245,7 +256,7 @@ def _rebuild_ultrahdr(ultrahdr_jpeg: bytes, make_xmp) -> bytes:
         if payload.startswith((XMP_NS, b"MPF\x00")):
             continue
         if marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
-            leading.append(full[:-len(payload)] + _without_apple_makernote(payload))
+            leading.append(_exif_without_iphone_names(payload))
         elif marker == 0xE0:
             leading.append(full)
         elif 0xE0 < marker <= 0xEF:
@@ -852,6 +863,13 @@ def write_sdr_motion_photo(
     video = video_path.read_bytes()
     if video[4:8] != b"ftyp":
         raise ValueError("Motion Photo video input is not an MP4/ISO-BMFF file")
+
+    segments, tail = _jpeg_segments(primary)
+    primary = b"\xff\xd8" + b"".join(
+        _exif_without_iphone_names(payload)
+        if marker == 0xE1 and payload.startswith(b"Exif\x00\x00") else full
+        for marker, full, payload in segments
+    ) + tail
 
     assembled = _merge_sdr_motion_xmp(
         primary, len(video), presentation_timestamp_us
