@@ -347,7 +347,7 @@ def main():
     if todo:
         with ProcessPoolExecutor(max_workers=args.workers) as executor, contextlib.ExitStack() as on_exit:
             on_exit.callback(persist)  # an unexpected error must not lose finished photos
-            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
+            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=1)):
                 mov, output, use_samsung = job[1], job[2], job[4]
                 if status == "OK":
                     try:

@@ -4,6 +4,7 @@
 
 ### Changed
 - Ultra HDR conversion is about 38% faster per photo on Windows, with byte-identical output. It no longer writes a temporary file of about 100 MB for each 12 MP photo.
+- Photos are handed to workers one at a time instead of in twos, so small batches use every worker.
 - Batch reports are rewritten at most every two seconds instead of after every photo, which slowed down batches of thousands.
 - Replace the single-file Windows exe with an installer, `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`. The single-file exe unpacked about 200 MB on every launch before its window could open; the installed app is unpacked once and opens as fast as the portable ZIP. The licence texts are installed with the app, so the separate `-licenses.zip` is gone.
 
