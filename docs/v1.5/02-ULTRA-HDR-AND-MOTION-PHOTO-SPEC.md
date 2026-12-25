@@ -151,7 +151,7 @@ The exact JPEG/MPF/GContainer composition must be implemented from the official 
 - When explicitly enabled and validated, write a strict Google Motion Photo 1.0 container with item order Primary, GainMap, MotionPhoto.
 - The MotionPhoto MP4 remains the terminal item when Samsung SEF is disabled.
 - The MP4 is H.264 High, 8-bit BT.709, 30 fps, no B-frames, short side at most 1080 pixels, with AAC audio. On a Galaxy S23 Ultra, Google Photos showed HDR photos holding the iPhone's HEVC video as stills, and played a test photo in this form.
-- Apple's MakerNote is blanked; all other EXIF is kept. The test photo that played had only a date and orientation, so whether H.264, the reduced EXIF or both were needed is not known.
+- Make, Model, Software, HostComputer, the lens fields and Apple's MakerNote are left out; date, location, exposure and other EXIF stay. On a Galaxy S23 Ultra, the same HDR photo played in Google Photos with and without these fields (MakerNote blanked in both), but Samsung Gallery played it only without them. The strict SDR writer leaves them out too, for the same reason; that has not been tested on a phone.
 - If HDR reconstruction or encoding fails, fall back to the standard Google SDR Motion Photo.
 - If Samsung SEF is also explicitly enabled, the output is the legacy hybrid profile and must be tested separately in Google Photos and Samsung Gallery.
 

@@ -1,9 +1,11 @@
+import io
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
 from live2motion_motion_photo import (
+    _jpeg_segments,
     _parse_motion_xmp,
     hybrid_motion_photo_filename,
     motion_photo_filename,
@@ -196,27 +198,50 @@ class MotionPhotoWriterTests(unittest.TestCase):
             entries = data.index(b"MPF\x00") + 4 + 50
             self.assertEqual(struct.unpack_from(">I", data, entries + 4)[0], gain_start)
 
-    def test_apple_makernote_is_blanked_and_other_exif_kept(self):
+    def test_iphone_names_are_dropped_and_other_exif_kept(self):
         from PIL import Image
-        from test_live2motion_apple_hdr import make_exif
 
-        exif = make_exif()[10:]  # without the HEIC item's own offset field
-        source = fake_ultrahdr_jpeg()
-        app1 = b"Exif\x00\x00" + exif
-        source = source[:2] + b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + source[2:]
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            image, video, output = root / "u.jpg", root / "c.mp4", root / "IMG_1MP.jpg"
-            image.write_bytes(source)
-            video.write_bytes(fake_mp4())
-            write_ultrahdr_motion_photo(image, video, output)
-            data = output.read_bytes()
-        self.assertIn(b"Apple iOS", source)
-        self.assertNotIn(b"Apple iOS", data)
-        self.assertEqual(data.count(b"Exif\x00\x00"), 1)
-        kept = Image.Exif()
-        kept.load(data[data.index(b"Exif\x00\x00"):][:len(app1)])
-        self.assertIn(0x927C, kept.get_ifd(0x8769))
+        def photo_exif(make):
+            exif = Image.Exif()
+            exif.update({0x010F: make, 0x0110: "iPhone 17 Pro", 0x0112: 1, 0x0131: "27.0",
+                         0x0132: "2026:09:20 16:37:45", 0x013C: "iPhone 17 Pro"})
+            exif.get_ifd(0x8769).update({
+                0x829A: 0.01, 0x9003: "2026:09:20 16:37:45", 0x927C: b"Apple iOS\x00\x00\x01MM",
+                0xA433: "Apple", 0xA434: "iPhone 17 Pro back camera",
+            })
+            exif.get_ifd(0x8825).update({1: "N", 2: (18.0, 55.0, 1.5)})
+            return b"Exif\x00\x00" + exif.tobytes().removeprefix(b"Exif\x00\x00")
+
+        def write(writer, jpeg, app1, name):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / "u.jpg").write_bytes(
+                    jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + jpeg[2:])
+                (root / "c.mp4").write_bytes(fake_mp4())
+                writer(root / "u.jpg", root / "c.mp4", root / name)
+                segments, _tail = _jpeg_segments((root / name).read_bytes())
+            return [p for _m, _f, p in segments if p.startswith(b"Exif\x00\x00")]
+
+        plain = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(plain, "JPEG")
+        for writer, jpeg, name in (
+            (write_ultrahdr_motion_photo, fake_ultrahdr_jpeg(), "IMG_1MP.jpg"),
+            (write_ultrahdr_hybrid_motion_photo, fake_ultrahdr_jpeg(), "MVIMG_1MP.jpg"),
+            (write_sdr_motion_photo, plain.getvalue(), "IMG_1MP.jpg"),
+        ):
+            with self.subTest(writer=writer.__name__):
+                payload, = write(writer, jpeg, photo_exif("Apple"), name)
+                self.assertNotIn(b"Apple", payload)
+                self.assertNotIn(b"iPhone", payload)
+                kept = Image.Exif()
+                kept.load(payload)
+                self.assertEqual(dict(kept.get_ifd(0x8769)).keys(), {0x829A, 0x9003})
+                self.assertEqual(kept[0x0132], "2026:09:20 16:37:45")
+                self.assertEqual(kept[0x0112], 1)
+                self.assertEqual(kept.get_ifd(0x8825)[2], (18.0, 55.0, 1.5))
+
+        other = photo_exif("Canon").replace(b"Apple iOS", b"Canon mak")
+        self.assertEqual(write(write_ultrahdr_motion_photo, fake_ultrahdr_jpeg(), other, "IMG_1MP.jpg"), [other])
 
     def test_hybrid_verifier_rejects_files_without_a_directory(self):
         with tempfile.TemporaryDirectory() as td:
