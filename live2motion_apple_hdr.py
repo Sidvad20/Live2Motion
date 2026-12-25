@@ -33,6 +33,8 @@ class AppleGainMapEvidence:
     maker_note_48: float | None = None
     calculated_headroom: float | None = None
     headroom_matches_xmp: bool = False
+    headroom: float | None = None
+    gainmap_rotation: int = 0
     metadata_validated: bool = False
     hdr_validated: bool = False
     warnings: list[str] = field(default_factory=list)
@@ -173,6 +175,60 @@ def _xmp_value(xmp: bytes | str | None, local_name: str) -> str | None:
     return None
 
 
+def read_gainmap_xmp(photo_path: str | Path, info: dict[str, Any]) -> bytes | None:
+    """Find the XMP packet that describes the gain map.
+
+    iPhones attach it to the gain-map item, and pillow-heif only exposes the
+    XMP of the photo itself. A photo with its own XMP (face regions, a caption,
+    a rating) therefore looks as if it has no gain-map version, so search the
+    file for the right packet whenever the photo's XMP does not hold it.
+    """
+    if _xmp_value(info.get("xmp"), "HDRGainMapVersion"):
+        return None
+    raw = Path(photo_path).read_bytes()
+    pos = 0
+    while (start := raw.find(b"<x:xmpmeta", pos)) >= 0:
+        end = raw.find(b"</x:xmpmeta>", start)
+        if end < 0:
+            break
+        packet = raw[start:end + len(b"</x:xmpmeta>")]
+        if b"HDRGainMapVersion" in packet:
+            return packet
+        pos = end
+    return None
+
+
+def _gainmap_rotation(primary: tuple[int, int], gain: tuple[int, int],
+                      orientation: int | None) -> int | None:
+    """Return the anticlockwise turn that fits the gain map to the photo.
+
+    0 means it already fits, None that its shape does not match. The map may be
+    any size up to the photo's; two pixels are allowed for encoder rounding.
+    """
+    def fits(width: int, height: int) -> bool:
+        if not (0 < width <= primary[0] and 0 < height <= primary[1]):
+            return False
+        return (abs(primary[0] * height / primary[1] - width) <= 2
+                and abs(primary[1] * width / primary[0] - height) <= 2)
+
+    if fits(*gain):
+        return 0
+    turn = {6: 270, 8: 90}.get(orientation or 1)
+    return turn if turn and fits(gain[1], gain[0]) else None
+
+
+def _exif_orientation(exif: bytes | None) -> int | None:
+    if not exif:
+        return None
+    from PIL import Image
+    parsed = Image.Exif()
+    try:
+        parsed.load(_jpeg_exif_payload(exif))
+        return parsed.get(0x0112)
+    except Exception:
+        return None
+
+
 def inspect_apple_gainmap(info: dict[str, Any], image_size: tuple[int, int],
                           get_aux_image: Callable[[int], Any], *,
                           raw_file_bytes: bytes | None = None) -> AppleGainMapEvidence:
@@ -190,23 +246,29 @@ def inspect_apple_gainmap(info: dict[str, Any], image_size: tuple[int, int],
     if headroom_text:
         try: e.xmp_headroom = float(headroom_text)
         except ValueError: e.warnings.append("HDRGainMapHeadroom XMP value is not numeric.")
+        if e.xmp_headroom is not None and not (math.isfinite(e.xmp_headroom) and e.xmp_headroom >= 1.0):
+            e.warnings.append("HDRGainMapHeadroom XMP value is out of range.")
+            e.xmp_headroom = None
     try:
         maker = parse_apple_makernote(exif)
         e.maker_note_33, e.maker_note_48 = maker.get(0x21), maker.get(0x30)
     except ValueError as exc:
-        e.errors.append(f"Apple MakerNote could not be parsed: {exc}")
+        e.warnings.append(f"Apple MakerNote could not be parsed: {exc}")
     if e.maker_note_33 is not None and e.maker_note_48 is not None:
         try:
             e.calculated_headroom = apple_headroom_from_makernote(e.maker_note_33, e.maker_note_48)
         except ValueError as exc:
-            e.errors.append(str(exc))
+            e.warnings.append(str(exc))
     if e.calculated_headroom is not None and e.xmp_headroom is not None:
         delta = abs(e.calculated_headroom - e.xmp_headroom)
         e.headroom_matches_xmp = delta <= max(0.01, e.xmp_headroom * 0.01)
         if not e.headroom_matches_xmp:
-            e.errors.append("MakerNote-derived headroom disagrees with HDRGainMapHeadroom XMP.")
+            e.warnings.append("MakerNote-derived headroom disagrees with HDRGainMapHeadroom XMP; using the XMP value.")
     elif e.calculated_headroom is not None:
         e.warnings.append("XMP headroom is absent; MakerNote-derived headroom is available.")
+    # The XMP value is the headroom the camera wrote down. The MakerNote formula
+    # estimates the same number, and older iPhones only provide that.
+    e.headroom = e.xmp_headroom if e.xmp_headroom is not None else e.calculated_headroom
     if e.auxiliary_id is not None:
         try:
             aux = get_aux_image(e.auxiliary_id)
@@ -214,20 +276,21 @@ def inspect_apple_gainmap(info: dict[str, Any], image_size: tuple[int, int],
             e.gainmap_width, e.gainmap_height = map(int, aux.size)
             e.gainmap_mode = str(aux.mode)
             e.auxiliary_decoded = e.gainmap_width > 0 and e.gainmap_height > 0
-            expected = ((int(image_size[0]) + 1) // 2, (int(image_size[1]) + 1) // 2)
-            e.dimensions_match_apple_layout = (e.gainmap_width, e.gainmap_height) == expected
-            if not e.dimensions_match_apple_layout:
-                e.warnings.append("Gain-map dimensions do not match Apple's expected half-width/half-height layout.")
+            rotation = _gainmap_rotation(
+                (int(image_size[0]), int(image_size[1])),
+                (e.gainmap_width, e.gainmap_height), _exif_orientation(exif),
+            )
+            e.dimensions_match_apple_layout = rotation is not None
+            e.gainmap_rotation = rotation or 0
+            if rotation is None:
+                e.warnings.append("Gain-map shape does not match the photo.")
             e.monochrome_validated = e.gainmap_mode in {"L", "L;8", "L;16", "I;16", "I;16L", "I"}
             if not e.monochrome_validated:
                 e.warnings.append("Gain map is not exposed as a single-channel mode; pixel equality will be checked at extraction.")
         except Exception as exc:
             e.errors.append(f"Apple gain-map auxiliary could not be decoded: {exc}")
     e.metadata_validated = bool(
-        version_ok and e.maker_note_33 is not None and e.maker_note_48 is not None
-        and e.calculated_headroom is not None
-        and (e.xmp_headroom is None or e.headroom_matches_xmp)
-        and not e.errors
+        version_ok and e.headroom is not None and not e.errors
     )
     e.hdr_validated = bool(
         e.metadata_validated and e.auxiliary_present and e.auxiliary_decoded
@@ -235,8 +298,8 @@ def inspect_apple_gainmap(info: dict[str, Any], image_size: tuple[int, int],
     )
     if not version_ok:
         e.warnings.append("Apple HDRGainMapVersion is missing or invalid.")
-    if e.maker_note_33 is None or e.maker_note_48 is None:
-        e.warnings.append("Apple MakerNote fields 33 and 48 are required to validate source headroom.")
+    if e.headroom is None:
+        e.warnings.append("Neither HDRGainMapHeadroom XMP nor Apple MakerNote fields 33 and 48 give a headroom.")
     if e.hdr_validated:
         e.warnings.append("Apple source gain-map evidence is internally consistent; Android translation remains unvalidated.")
     return e
@@ -248,6 +311,15 @@ def _jpeg_exif_payload(data: bytes | None) -> bytes:
     raw = bytes(data)
     pos = raw.find(b"Exif\0\0")
     return raw[pos:] if pos >= 0 else raw
+
+
+def _upright_exif(primary: Any, info: dict[str, Any]) -> bytes | None:
+    """EXIF for the decoded pixels, which pillow-heif has already rotated.
+
+    to_pillow() resets the orientation tag on its own copy. Writing the file's
+    original tag would make viewers rotate portrait photos a second time.
+    """
+    return primary.info.get("exif", info.get("exif"))
 
 
 def _monochrome_or_equal_rgb(image: Any) -> bool:
@@ -277,7 +349,7 @@ def extract_apple_gainmap_assets(photo_path: str | Path, output_dir: str | Path)
     ids = (info.get("aux") or {}).get(APPLE_HDR_GAINMAP_AUX) or []
     if not ids:
         raise ValueError("No Apple HDR gain-map auxiliary image is present")
-    raw_fallback = source.read_bytes() if not info.get("xmp") else None
+    raw_fallback = read_gainmap_xmp(source, info)
     evidence = inspect_apple_gainmap(info, heif.size, heif.get_aux_image, raw_file_bytes=raw_fallback)
     if not evidence.hdr_validated:
         details = "; ".join(evidence.errors + evidence.warnings)
@@ -289,24 +361,27 @@ def extract_apple_gainmap_assets(photo_path: str | Path, output_dir: str | Path)
     gain = gain_source.convert("L") if len(gain_source.getbands()) > 1 else gain_source
     if gain.size != (evidence.gainmap_width, evidence.gainmap_height):
         raise ValueError("Gain-map pixel dimensions changed after validation")
+    if evidence.gainmap_rotation:
+        gain = gain.rotate(evidence.gainmap_rotation, expand=True)
     base_path, gain_path = target / "apple_sdr_base.jpg", target / "apple_gainmap.jpg"
     metadata_path = target / "apple_gainmap_metadata.json"
     primary.convert("RGB").save(
         base_path, "JPEG", quality=100, subsampling=0, optimize=False, progressive=False,
-        exif=_jpeg_exif_payload(info.get("exif")),
+        exif=_jpeg_exif_payload(_upright_exif(primary, info)),
         icc_profile=info.get("icc_profile") or None,
     )
     gain.save(gain_path, "JPEG", quality=100, subsampling=0, optimize=False, progressive=False)
     metadata = {
         "source_filename": source.name,
         "source_size": list(heif.size),
-        "gainmap_size": [evidence.gainmap_width, evidence.gainmap_height],
+        "gainmap_size": list(gain.size),
         "gainmap_mode": str(gain.mode),
         "apple_hdr_gain_map_version": evidence.xmp_version,
         "apple_hdr_gain_map_headroom": evidence.xmp_headroom,
         "maker_note_33": evidence.maker_note_33,
         "maker_note_48": evidence.maker_note_48,
         "calculated_headroom": evidence.calculated_headroom,
+        "headroom": evidence.headroom,
         "source_evidence_validated": evidence.hdr_validated,
         "android_ultrahdr_translation_validated": False,
     }
@@ -426,7 +501,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
     if not ids:
         raise ValueError("No Apple HDR gain-map auxiliary image is present")
 
-    raw_fallback = source.read_bytes() if not info.get("xmp") else None
+    raw_fallback = read_gainmap_xmp(source, info)
     evidence = inspect_apple_gainmap(
         info, heif.size, heif.get_aux_image, raw_file_bytes=raw_fallback
     )
@@ -434,7 +509,9 @@ def reconstruct_apple_hdr_linear_rgba16f(
         details = "; ".join(evidence.errors + evidence.warnings)
         raise ValueError("Apple gain-map evidence failed validation: " + details)
 
-    headroom = evidence.calculated_headroom
+    headroom = evidence.headroom
+    if headroom is not None and headroom <= 1.0:
+        raise ValueError("The photo's HDR headroom is 1.0, so it has no HDR highlights to keep")
     if headroom is None or headroom >= (10000.0 / 203.0):
         raise ValueError("Apple HDR headroom is outside libultrahdr half-float's supported nominal range")
 
@@ -466,6 +543,8 @@ def reconstruct_apple_hdr_linear_rgba16f(
         raise ValueError("Primary SDR base could not be normalised to the HEIF canvas dimensions")
 
     gain = gain_source.convert("L")
+    if evidence.gainmap_rotation:
+        gain = gain.rotate(evidence.gainmap_rotation, expand=True)
     width, height = primary_rgb.size
     gain_full = gain.resize((width, height), resample=Image.Resampling.BICUBIC)
 
@@ -474,7 +553,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
     raw_path = target / "apple_hdr_linear_rgba16f.bin"
     raw_part = target / "apple_hdr_linear_rgba16f.bin.part"
     metadata_path = target / "apple_hdr_reconstruction.json"
-    exif = _jpeg_exif_payload(info.get("exif"))
+    exif = _jpeg_exif_payload(_upright_exif(primary, info))
 
     primary_rgb.save(
         base_part,
@@ -533,7 +612,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
         "schema_version": 1,
         "source_filename": source.name,
         "source_size": [width, height],
-        "gainmap_size": [evidence.gainmap_width, evidence.gainmap_height],
+        "gainmap_size": list(gain.size),
         "apple_hdr_gain_map_version": evidence.xmp_version,
         "apple_makernote_33": evidence.maker_note_33,
         "apple_makernote_48": evidence.maker_note_48,

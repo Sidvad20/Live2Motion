@@ -1,8 +1,11 @@
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import live2motion as l2m
@@ -344,6 +347,79 @@ class HdrConversionIntegrationTests(unittest.TestCase):
                 verify_motion_photo(output.read_bytes())["item_semantics"],
                 ["Primary", "MotionPhoto"],
             )
+
+
+class HdrRerunTests(unittest.TestCase):
+    """Turning HDR on after an SDR run must not skip the SDR results."""
+
+    def run_workflow(self, base, *flags, job=None):
+        root, out = base / "source", base / "output"
+        argv = ["live2motion.py", str(root), "-o", str(out), "-j", "1", *flags]
+
+        class InlineExecutor:
+            def __init__(self, **_kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *_exc): return False
+            def map(self, function, items, chunksize=1): return map(function, items)
+
+        printed = io.StringIO()
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(l2m, "find_ffmpeg", return_value="ffmpeg"), \
+             mock.patch.object(workflow, "ProcessPoolExecutor", InlineExecutor), \
+             mock.patch.object(l2m, "_job", side_effect=job or AssertionError("nothing to convert")), \
+             mock.patch("live2motion_hdr.probe_image",
+                        return_value=SimpleNamespace(hdr_validated=self.has_hdr)), \
+             contextlib.redirect_stdout(printed):
+            workflow.main()
+        return printed.getvalue()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.has_hdr = True
+        (self.base / "source").mkdir()
+        (self.base / "source" / "IMG_1.HEIC").write_bytes(b"photo")
+        (self.base / "source" / "IMG_1.MOV").write_bytes(b"video")
+        self.motion = self.base / "output" / "Motion_Photos"
+        self.motion.mkdir(parents=True)
+        self.sdr = self.motion / "IMG_1MP.jpg"
+        self.write_sdr(self.sdr)
+
+    def write_sdr(self, path):
+        from live2motion_motion_photo import write_sdr_motion_photo
+        clip = self.base / "clip.mp4"
+        clip.write_bytes(simple_mp4())
+        write_sdr_motion_photo(simple_sdr_jpeg(), clip, path)
+
+    def failing_hdr_job(self, args):
+        self.write_sdr(args[2])
+        return "OK", args[0], "", {
+            "image_mode": "SDR", "hdr_requested": True, "hdr_detected": True,
+            "hdr_warning": "encoder ran out of memory",
+        }
+
+    def test_hdr_run_converts_again_next_to_the_sdr_file_once(self):
+        before = self.sdr.read_bytes()
+        printed = self.run_workflow(self.base, "--preserve-hdr", job=self.failing_hdr_job)
+        self.assertEqual(self.sdr.read_bytes(), before)
+        self.assertTrue((self.motion / "IMG_1_2MP.jpg").is_file())
+        self.assertIn("encoder ran out of memory", printed)
+        self.assertIn("HDR: 0 kept, 1 saved as SDR, 0 had no HDR", printed)
+
+        # Neither a dry run nor another HDR run may pile up more copies.
+        self.run_workflow(self.base, "--preserve-hdr", "--dry-run")
+        self.run_workflow(self.base, "--preserve-hdr")
+        self.assertEqual(len(list(self.motion.iterdir())), 2)
+
+    def test_photo_without_hdr_is_still_skipped(self):
+        self.has_hdr = False
+        self.run_workflow(self.base, "--preserve-hdr")
+        self.assertEqual(len(list(self.motion.iterdir())), 1)
+
+    def test_sdr_run_is_still_skipped(self):
+        self.run_workflow(self.base)
+        self.assertEqual(len(list(self.motion.iterdir())), 1)
 
 
 class WorkflowTests(unittest.TestCase):

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- HDR is no longer dropped from iPhone photos that carry their own XMP, such as face regions or captions.
+- HDR is kept when the MakerNote headroom fields are missing or disagree with the headroom in the gain map's XMP, and when the gain map is not exactly half the photo's size.
+- Portrait HDR photos keep the right orientation instead of being tagged for a second rotation.
+- Turning on HDR after an SDR run converts those photos again, next to the SDR files, instead of skipping them as already done.
+- Ultra HDR Motion Photos declare the gain map's real length, so viewers can find it through the container directory.
+- Names given to avoid a clash now end in `MP.jpg`, which gallery apps need to recognise a Motion Photo.
+
+### Changed
+- An HDR run now reports how many photos kept HDR, and gives the reason for each one saved as SDR. HDR in iPhone JPEG photos is still unsupported, but is now reported.
+
 ## v1.5.4
 
 First stable release of Live2Motion 1.5, built from the same conversion code as v1.5.4-beta.

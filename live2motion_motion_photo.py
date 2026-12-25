@@ -119,12 +119,49 @@ def _has_ultrahdr_evidence(segments: list[tuple[int, bytes, bytes]], xmp: bytes)
     return has_mpf and has_gainmap_metadata
 
 
+def _gain_map_length(ultrahdr_jpeg: bytes) -> int:
+    """Byte length of the gain-map JPEG, from the MPF index and checked in place."""
+    segments, _tail = _jpeg_segments(ultrahdr_jpeg)
+    base = pos = 2
+    for marker, full, payload in segments:
+        if marker == 0xE2 and payload.startswith(b"MPF\x00"):
+            base = pos + len(full) - len(payload) + 4
+            break
+        pos += len(full)
+    else:
+        raise ValueError("Ultra HDR JPEG has no MPF index")
+    order = {b"II*\x00": "<", b"MM\x00*": ">"}.get(ultrahdr_jpeg[base:base + 4])
+    if order is None:
+        raise ValueError("Ultra HDR JPEG has an unreadable MPF index")
+    try:
+        ifd = base + struct.unpack_from(order + "I", ultrahdr_jpeg, base + 4)[0]
+        count = struct.unpack_from(order + "H", ultrahdr_jpeg, ifd)[0]
+        entries = None
+        for index in range(count):
+            tag, _type, size, value = struct.unpack_from(
+                order + "HHII", ultrahdr_jpeg, ifd + 2 + index * 12
+            )
+            if tag == 0xB002 and size >= 32:
+                entries = base + value
+        if entries is None:
+            raise ValueError("MPF index does not list a gain-map image")
+        _attr, length, offset = struct.unpack_from(order + "III", ultrahdr_jpeg, entries + 16)
+    except struct.error as exc:
+        raise ValueError("Ultra HDR JPEG has a truncated MPF index") from exc
+    start = base + offset
+    if (ultrahdr_jpeg[start:start + 2] != b"\xff\xd8"
+            or start + length != len(ultrahdr_jpeg)
+            or not ultrahdr_jpeg.endswith(b"\xff\xd9")):
+        raise ValueError("MPF index does not point at a gain map that ends the Ultra HDR JPEG")
+    return length
+
+
 def _motion_xmp_packet(
     existing_xmp: bytes | None,
     video_length: int,
     presentation_timestamp_us: int,
     *,
-    include_gain_map: bool = True,
+    gain_map_length: int | None = None,
 ) -> bytes:
     if video_length <= 0:
         raise ValueError("Motion Photo video length must be positive")
@@ -178,8 +215,8 @@ def _motion_xmp_packet(
         item.set(_q(NS_ITEM, "Length"), str(length))
 
     add_item("image/jpeg", "Primary", 0)
-    if include_gain_map:
-        add_item("image/jpeg", "GainMap", 0)
+    if gain_map_length is not None:
+        add_item("image/jpeg", "GainMap", gain_map_length)
     add_item("video/mp4", "MotionPhoto", video_length)
 
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=False)
@@ -227,13 +264,13 @@ def _merge_sdr_motion_xmp(
     old_xmp = xmp_matches[0][1] if xmp_matches else None
     try:
         new_xmp = _motion_xmp_packet(
-            old_xmp, video_length, presentation_timestamp_us, include_gain_map=False
+            old_xmp, video_length, presentation_timestamp_us
         )
     except ValueError:
         # A malformed old XMP packet must not prevent an otherwise decodable
         # SDR image from being converted. Replace only that packet.
         new_xmp = _motion_xmp_packet(
-            None, video_length, presentation_timestamp_us, include_gain_map=False
+            None, video_length, presentation_timestamp_us
         )
     new_app1 = _make_app1(new_xmp)
 
@@ -273,7 +310,10 @@ def _merge_motion_xmp(ultrahdr_jpeg: bytes, video_length: int,
         raise ValueError(
             "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
         )
-    new_xmp = _motion_xmp_packet(old_xmp, video_length, presentation_timestamp_us)
+    new_xmp = _motion_xmp_packet(
+        old_xmp, video_length, presentation_timestamp_us,
+        gain_map_length=_gain_map_length(ultrahdr_jpeg),
+    )
     new_segments = []
     for index, (_marker, full, _payload) in enumerate(segments):
         if index == xmp_index:
@@ -314,6 +354,16 @@ def _parse_motion_xmp(data: bytes) -> tuple[dict[str, str], list[dict[str, str]]
     return camera, items
 
 
+def has_ultrahdr_image(data: bytes) -> bool:
+    """True when a finished Motion Photo carries an Ultra HDR gain map."""
+    try:
+        segments, _tail = _jpeg_segments(data)
+        _, xmp = _find_xmp_payload(segments)
+    except ValueError:
+        return False
+    return _has_ultrahdr_evidence(segments, xmp)
+
+
 def verify_motion_photo(data: bytes) -> dict[str, Any]:
     """Validate a strict Google Motion Photo 1.0 SDR or Ultra HDR container."""
     segments, _tail = _jpeg_segments(data)
@@ -342,8 +392,8 @@ def verify_motion_photo(data: bytes) -> dict[str, Any]:
     has_gainmap = len(items) == 3
     has_ultrahdr = _has_ultrahdr_evidence(segments, xmp)
     if has_gainmap:
-        if items[1].get("Mime") != "image/jpeg" or items[1].get("Length") != "0":
-            raise ValueError("Ultra HDR GainMap item must share the primary JPEG container")
+        if items[1].get("Mime") != "image/jpeg":
+            raise ValueError("Ultra HDR GainMap item must be a JPEG")
         if not has_ultrahdr:
             raise ValueError("GainMap item is present but Ultra HDR MPF/XMP evidence is missing")
     elif has_ultrahdr:
@@ -363,6 +413,14 @@ def verify_motion_photo(data: bytes) -> dict[str, Any]:
         raise ValueError("MotionPhoto item length does not locate an MP4 ftyp box")
     if data[:2] != b"\xff\xd8" or data[video_start - 2:video_start] != b"\xff\xd9":
         raise ValueError("Primary JPEG must end immediately before the terminal MP4 item")
+    # Releases up to v1.5.4 wrote 0 here; keep recognising those files.
+    if has_gainmap and items[1].get("Length") != "0":
+        try:
+            gainmap_start = video_start - int(items[1]["Length"])
+        except (KeyError, ValueError) as exc:
+            raise ValueError("GainMap item length is invalid") from exc
+        if not 0 < gainmap_start < video_start or data[gainmap_start:gainmap_start + 2] != b"\xff\xd8":
+            raise ValueError("GainMap item length does not locate the gain-map JPEG")
 
     return {
         "valid": True,

@@ -9,6 +9,8 @@ from unittest import mock
 from PIL import Image
 
 import live2motion_apple_hdr as apple
+from heic_fixture import FACE_REGION_XMP, make_apple_hdr_heic
+from live2motion_hdr import probe_image
 
 
 def make_exif(a=1.01, b=0.43369370689384507):
@@ -58,14 +60,15 @@ class AppleMetadataTests(unittest.TestCase):
         self.assertTrue(e.hdr_validated)
         self.assertTrue(e.headroom_matches_xmp)
 
-    def test_mismatched_headroom_blocks_source_validation(self):
+    def test_mismatched_headroom_uses_xmp_value(self):
         aux = types.SimpleNamespace(data=b"decoded", size=(1000, 1500), mode="L")
         info = {"aux": {apple.APPLE_HDR_GAINMAP_AUX: [7]}, "xmp": make_xmp(headroom="3.0"), "exif": make_exif()}
         e = apple.inspect_apple_gainmap(info, (2000, 3000), lambda _id: aux)
-        self.assertFalse(e.hdr_validated)
+        self.assertTrue(e.hdr_validated)
+        self.assertEqual(e.headroom, 3.0)
 
     def test_gain_map_wrong_dimensions_blocks_source_validation(self):
-        aux = types.SimpleNamespace(data=b"decoded", size=(500, 750), mode="L")
+        aux = types.SimpleNamespace(data=b"decoded", size=(750, 750), mode="L")
         info = {"aux": {apple.APPLE_HDR_GAINMAP_AUX: [7]}, "xmp": make_xmp(), "exif": make_exif()}
         e = apple.inspect_apple_gainmap(info, (2000, 3000), lambda _id: aux)
         self.assertFalse(e.hdr_validated)
@@ -164,6 +167,64 @@ class AppleLinearReconstructionTests(unittest.TestCase):
                 np.zeros((2, 2, 3), dtype=np.uint8),
                 2.0,
             )
+
+
+class RealHeicTests(unittest.TestCase):
+    """Decode real HEIC files through pillow-heif instead of a stand-in."""
+
+    def setUp(self):
+        from PIL import ImageCms
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+    def build(self, *, gain=None, **options):
+        photo = Image.new("RGB", (256, 192), (150, 120, 90))
+        source = self.root / "IMG_0001.HEIC"
+        options.setdefault("gain_xmp", make_xmp())
+        source.write_bytes(make_apple_hdr_heic(
+            photo, gain or Image.new("L", (128, 96), 200), icc_profile=self.icc, **options
+        ))
+        return source
+
+    def reconstruct(self, source):
+        self.assertTrue(probe_image(source).hdr_validated, probe_image(source).warnings)
+        return apple.reconstruct_apple_hdr_linear_rgba16f(source, self.root / "scratch")
+
+    def test_photo_with_its_own_xmp_keeps_hdr(self):
+        source = self.build(exif=make_exif(), primary_xmp=FACE_REGION_XMP)
+        self.assertAlmostEqual(self.reconstruct(source)["headroom"], 4.505199, places=5)
+
+    def test_photo_without_makernote_uses_xmp_headroom(self):
+        self.assertAlmostEqual(self.reconstruct(self.build())["headroom"], 4.505199, places=5)
+
+    def test_smaller_gain_map_keeps_hdr(self):
+        self.reconstruct(self.build(exif=make_exif(), gain=Image.new("L", (64, 48), 200)))
+
+    def test_portrait_photo_is_not_rotated_twice(self):
+        import numpy as np
+
+        # Bright only along the sensor's top edge, which is the right-hand side
+        # of the photo once orientation 6 is applied.
+        gain = Image.new("L", (128, 96), 0)
+        gain.paste(255, (0, 0, 128, 32))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        for gain_rotated in (True, False):
+            with self.subTest(gain_rotated=gain_rotated):
+                result = self.reconstruct(self.build(
+                    gain=gain, exif=exif.tobytes(), gain_rotated=gain_rotated
+                ))
+                with Image.open(result["base_jpeg"]) as base:
+                    self.assertEqual(base.size, (192, 256))
+                    self.assertIn(base.getexif().get(0x0112), (None, 1))
+                pixels = np.fromfile(result["hdr_rgba16f"], dtype="<f2").reshape(256, 192, 4)
+                self.assertGreater(pixels[128, 180, 0], 2 * pixels[128, 10, 0])
+                self.assertAlmostEqual(
+                    float(pixels[10, 180, 0]), float(pixels[245, 180, 0]), delta=0.1
+                )
 
 
 class AppleHdrRawAssetTests(unittest.TestCase):
