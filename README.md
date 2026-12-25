@@ -10,7 +10,7 @@ Live2Motion pairs a still image (such as `.HEIC`, `.HEIF`, `.JPG`, or `.JPEG`) w
 - Converts HEIC/HEIF Live Photo stills to JPEG
 - Writes a standards-based Google Motion Photo 1.0 JPEG by default, with the MP4 as the terminal item
 - Keeps SDR Motion Photo playback as the default; supported Ultra HDR preservation is an explicit opt-in
-- Offers Samsung Gallery SEF metadata as a secondary opt-in profile, since bytes after the MP4 may reduce Google Photos consistency
+- Adds Samsung Gallery motion data to HDR photos, and optionally to photos saved without HDR, where it may stop motion in Google Photos
 - Optional H.264 video re-encoding
 - Parallel batch processing
 - Verifies the finished Motion Photo before archiving the source pair
@@ -100,7 +100,7 @@ python live2motion.py "D:\Photos\iPhoneExport" -o "D:\Photos\Live2Motion_Output"
 | `-j N` | Number of parallel workers |
 | `--flat` | Write generated Motion Photos in one folder instead of mirroring source subfolders |
 | `--prefix TEXT` | Add a prefix to generated filenames |
-| `--samsung` | Add the optional Samsung Gallery SEF trailer (secondary compatibility; may affect Google Photos recognition) |
+| `--samsung` | Add Samsung Gallery motion data to photos saved without HDR (may stop motion in Google Photos). HDR photos always have it |
 | `--preserve-hdr` | Try supported Ultra HDR preservation; disabled by default so standard SDR Motion Photo playback stays the priority |
 | `--h264` | Re-encode video to H.264 for compatibility |
 | `--archive-originals` | Move original pairs into `Original_Pairs` after the Motion Photo passes verification; off by default, so originals stay in the source folder |

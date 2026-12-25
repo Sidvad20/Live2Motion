@@ -203,13 +203,13 @@ def _hdr_motion_xmp(
     ).encode("utf-8")
 
 
-def _exif_without_iphone_names(exif_payload: bytes) -> bytes:
-    """Return an EXIF segment without the iPhone's names and MakerNote.
+def _exif_for_galleries(exif_payload: bytes, *, keep_make: bool) -> bytes:
+    """Return an EXIF segment without the tags that stop motion in Samsung Gallery.
 
-    The names are those of the camera, its lens and its software.
-
-    Samsung Gallery on a Galaxy S23 Ultra showed a Motion Photo as a still with
-    these fields and played it without them. Date, location and exposure stay.
+    Seen on a Galaxy S23 Ultra: a photo naming Apple as the maker played there
+    only when it also carried Samsung's own motion data. Apple's MakerNote always
+    goes, because no HDR photo with it has been seen to play in Google Photos.
+    Everything else stays.
     """
     from PIL import Image
 
@@ -223,17 +223,17 @@ def _exif_without_iphone_names(exif_payload: bytes) -> bytes:
         note = details.get(0x927C)
         if make != "Apple" and not (isinstance(note, bytes) and note.startswith(b"Apple iOS\x00")):
             return original
-        for tag in (0x010F, 0x0110, 0x0131, 0x013C):  # Make, Model, Software, HostComputer
-            exif.pop(tag, None)
-        for tag in (0x927C, 0xA432, 0xA433, 0xA434):  # MakerNote, lens range, make and model
-            details.pop(tag, None)
+        details.pop(0x927C, None)
+        if not keep_make:
+            exif.pop(0x010F, None)
+            details.pop(0xA433, None)  # LensMake
         payload = b"Exif\x00\x00" + exif.tobytes().removeprefix(b"Exif\x00\x00")
         return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
     except Exception:
         return original
 
 
-def _rebuild_ultrahdr(ultrahdr_jpeg: bytes, make_xmp) -> bytes:
+def _rebuild_ultrahdr(ultrahdr_jpeg: bytes, make_xmp, *, keep_make: bool) -> bytes:
     """Swap in motion XMP and a fresh MPF index, leaving both images' data as is.
 
     make_xmp receives the gain map's length and returns the XMP packet.
@@ -256,7 +256,7 @@ def _rebuild_ultrahdr(ultrahdr_jpeg: bytes, make_xmp) -> bytes:
         if payload.startswith((XMP_NS, b"MPF\x00")):
             continue
         if marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
-            leading.append(_exif_without_iphone_names(payload))
+            leading.append(_exif_for_galleries(payload, keep_make=keep_make))
         elif marker == 0xE0:
             leading.append(full)
         elif 0xE0 < marker <= 0xEF:
@@ -418,7 +418,7 @@ def _merge_motion_xmp(ultrahdr_jpeg: bytes, video_length: int,
         ("image/jpeg", "Primary", 0, 0),
         ("image/jpeg", "GainMap", gain_length, 0),
         ("video/mp4", "MotionPhoto", video_length, 0),
-    ], presentation_timestamp_us))
+    ], presentation_timestamp_us), keep_make=False)
 
 
 def _parse_motion_xmp(data: bytes) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -462,15 +462,14 @@ def has_ultrahdr_image(data: bytes) -> bool:
     return _has_ultrahdr_evidence(segments, xmp)
 
 
-def hdr_motion_plays(data: bytes, samsung: bool) -> bool:
-    """True when an Ultra HDR Motion Photo has the video format we now write.
+def hdr_motion_plays(data: bytes) -> bool:
+    """True when an Ultra HDR Motion Photo has the form we now write.
 
     Earlier versions embedded the iPhone's HEVC video, which Google Photos
-    showed as a still photo.
+    showed as a still photo, or left out Samsung's motion data.
     """
-    verify = verify_ultrahdr_hybrid_motion_photo if samsung else verify_ultrahdr_motion_photo
     try:
-        result = verify(data)
+        result = verify_ultrahdr_hybrid_motion_photo(data)
     except ValueError:
         return False
     return b"avc1" in data[result["video_start"]:]
@@ -571,7 +570,7 @@ def _merge_hybrid_motion_xmp(
         ("image/jpeg", "Primary", 0, 0),
         ("image/jpeg", "GainMap", gain_length, len(SEF_RECORD_HEADER)),
         ("video/mp4", "MotionPhoto", video_offset_from_eof, 0),
-    ], presentation_timestamp_us, micro_video_offset=video_offset_from_eof))
+    ], presentation_timestamp_us, micro_video_offset=video_offset_from_eof), keep_make=True)
 
 
 def _build_samsung_sef_trailer(mp4: bytes) -> tuple[bytes, int]:
@@ -716,7 +715,7 @@ def write_ultrahdr_hybrid_motion_photo(
     *,
     presentation_timestamp_us: int = 0,
 ) -> dict[str, Any]:
-    """Write one experimental Ultra HDR file with Google legacy + Samsung SEF support.
+    """Write one Ultra HDR file that plays in Google Photos and Samsung Gallery.
 
     The output keeps the Ultra HDR JPEG intact, adds Camera:MicroVideo legacy
     offset tags for Google Photos, then appends Samsung's MotionPhoto_Data and
@@ -725,8 +724,8 @@ def write_ultrahdr_hybrid_motion_photo(
     primary_path, video_path, output = map(Path, (ultrahdr_jpeg, mp4_path, output_path))
     if output.exists():
         raise FileExistsError(f"Refusing to overwrite existing hybrid Motion Photo: {output}")
-    if not output.name.upper().startswith("MV") or not output.stem.upper().endswith("MP"):
-        raise ValueError("Hybrid output filename must start with MV and end with MP.jpg")
+    if not output.stem.upper().endswith("MP"):
+        raise ValueError("Hybrid output filename must end with MP.jpg")
     if not primary_path.is_file() or primary_path.stat().st_size < 1024:
         raise ValueError("Ultra HDR primary JPEG is missing or unexpectedly small")
     if not video_path.is_file() or video_path.stat().st_size < 16:
@@ -866,7 +865,7 @@ def write_sdr_motion_photo(
 
     segments, tail = _jpeg_segments(primary)
     primary = b"\xff\xd8" + b"".join(
-        _exif_without_iphone_names(payload)
+        _exif_for_galleries(payload, keep_make=False)
         if marker == 0xE1 and payload.startswith(b"Exif\x00\x00") else full
         for marker, full, payload in segments
     ) + tail

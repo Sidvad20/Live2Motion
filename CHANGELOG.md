@@ -8,7 +8,7 @@
 - Portrait HDR photos keep the right orientation instead of being tagged for a second rotation.
 - Turning on HDR after an SDR run converts those photos again, next to the SDR files, instead of skipping them as already done.
 - HDR photos are now written in the form of a test photo that played both HDR and motion in Google Photos on a Galaxy S23 Ultra; before, they showed as stills there. Their video is H.264, at most 1080 pixels on the short side, instead of the iPhone's HEVC. Photos saved without HDR keep the original video. HDR photos made by earlier versions are converted again on re-run, next to the old files.
-- The iPhone's camera, lens and software names and Apple's private MakerNote are left out of converted photos, because Samsung Gallery on a Galaxy S23 Ultra did not play motion when they were present. Date, location and exposure details are kept. Non-HDR photos made with Samsung Gallery compatibility on still include them.
+- HDR photos also carry Samsung's motion data, so they play in Samsung Gallery on the same phone, and keep the iPhone's camera and lens names. Photos saved without HDR leave out the maker name "Apple", which stopped motion in Samsung Gallery, unless Samsung Gallery compatibility is on. Apple's private MakerNote is removed from both.
 - Ultra HDR Motion Photos declare the gain map's real length, so viewers can find it through the container directory.
 - Names given to avoid a clash now end in `MP.jpg`, which gallery apps need to recognise a Motion Photo.
 
