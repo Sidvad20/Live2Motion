@@ -25,7 +25,8 @@ def main():
         import demo_photos
         from live2motion import find_ffmpeg
         photos = Path(temp) / "Summer 2026"
-        demo_photos.make(photos, count, find_ffmpeg(), broken=(count - 1,))
+        demo_photos.make(photos, count, find_ffmpeg(), broken=(count - 1,),
+                         faces={3: {}, 6: {"eyes_open": False}, 9: {"smile": False, "backdrop": 4}})
         (photos / "IMG_9999.JPG").write_bytes((photos / "IMG_0001.JPG").read_bytes())
         run(out, photos, count)
 
@@ -53,9 +54,10 @@ def run(out, photos, count):
         app.update_idletasks()
         x, y, w, h = app.winfo_rootx(), app.winfo_rooty(), app.winfo_width(), app.winfo_height()
         ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(out / f"{name}.png")
-        for button in (app.main_btn, app.cancel_btn, app.empty_btn):
+        for button in (app.main_btn, app.dp_btn, app.back_btn, app.cancel_btn, app.empty_btn):
             if button.winfo_ismapped():
                 assert button.winfo_rooty() + button.winfo_height() <= y + h, f"{name}: {button['text']} is cut off"
+                assert button.winfo_width() >= button.box[0], f"{name}: {button['text']} is squeezed"
         print(f"{name}: {app.headline['text']} | {app.detail['text']}")
 
     def until(what, test, seconds=60):
@@ -88,6 +90,18 @@ def run(out, photos, count):
         grab("4-smallest")
         app.geometry(f"{min(app.px(1120), app.winfo_screenwidth())}x{min(app.px(780), app.winfo_screenheight() - 80)}")
         yield 700
+        app.find_portraits()
+        yield from until("DP photos", lambda: app.state_name == "picks")
+        assert [Path(t.photo).stem for t in app.wall.shown] == ["IMG_0003", "IMG_0009"], app.headline["text"]
+        yield 300
+        grab("4b-dp-photos")
+        app.wall._toggle(1)
+        app.save_portraits()
+        yield from until("DP photo saved", lambda: app.main_btn["text"] == "Open DP photos")
+        assert [p.name for p in (Path(app.output_path.get()) / "DP_Photos").iterdir()] == ["IMG_0003_DP.jpg"]
+        app.leave_portraits()
+        yield 500
+        assert app.state_name == "ready" and app.main_btn["text"] == f"Convert {count} photos"
         app.start()
         yield from until("some photos done", lambda: len(app.results) >= count * .4)
         grab("5-converting")

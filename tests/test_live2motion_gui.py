@@ -62,6 +62,12 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(gui.describe_time_left(60, 10, 1210), "About 2 hours left")
 
 
+    def test_profile_picture_results(self):
+        self.assertEqual(gui.describe_picks(3, True)[0], "3 photos would make a good DP")
+        self.assertIn("This is the closest.", gui.describe_picks(1, False)[1])
+        self.assertIn("2 photos could not be opened.", gui.describe_picks(0, False, 2)[1])
+
+
 class WorkerResultTests(unittest.TestCase):
     def run_worker(self, *flags):
         with tempfile.TemporaryDirectory() as temp:

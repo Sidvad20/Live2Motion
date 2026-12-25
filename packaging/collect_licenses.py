@@ -60,7 +60,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     missing = []
 
-    for name in ("GPL-2.0.txt", "GPL-3.0.txt", "LGPL-3.0.txt"):
+    for name in ("GPL-2.0.txt", "GPL-3.0.txt", "LGPL-3.0.txt", "Apache-2.0.txt"):
         shutil.copy2(HERE / "licenses" / name, out / name)
 
     python_licence = Path(sys.base_prefix) / "LICENSE.txt"

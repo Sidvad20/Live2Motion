@@ -195,6 +195,9 @@ class Tile:
     arriving: bool = False      # done, and lights up once its picture is loaded
     fade: tuple = None          # (from, to, start time, seconds)
     flash: float = 0.0          # when its flash starts
+    portrait: object = field(default=None, repr=False)      # its worth as a profile picture, once judged
+    square: Image.Image = field(default=None, repr=False)   # the part to use as a profile picture
+    picked: bool = False
 
 
 class PhotoWall(tk.Canvas):
@@ -204,8 +207,9 @@ class PhotoWall(tk.Canvas):
     and lights up when it is done.
     """
 
-    def __init__(self, parent, loader, *, scale, motion=True, on_open=None):
+    def __init__(self, parent, loader, *, scale, motion=True, on_open=None, on_pick=None):
         super().__init__(parent, bg=BLACK, highlightthickness=0, bd=0, takefocus=1)
+        self.on_pick, self.picking = on_pick, False
         self.loader, self.scale, self.motion, self.on_open = loader, scale, motion, on_open
         self.tiles, self.shown = [], []
         self.items, self.pictures = {}, {}
@@ -238,7 +242,7 @@ class PhotoWall(tk.Canvas):
                           ("End", lambda: len(self.shown))):
             self.bind(f"<{key}>", lambda _e, step=step: self._move(step()))
         self.bind("<Return>", lambda _e: self._open(self.cursor))
-        self.bind("<space>", lambda _e: self._open(self.cursor))
+        self.bind("<space>", lambda _e: self._toggle(self.cursor) if self.picking else self._open(self.cursor))
         self.bind("<FocusOut>", lambda _e: self.itemconfigure(self.ring, state="hidden"))
 
     # ---- what is on the wall
@@ -251,7 +255,16 @@ class PhotoWall(tk.Canvas):
         self.filter(None)
 
     def filter(self, keep):
-        self.shown = [t for t in self.tiles if keep is None or keep(t)]
+        self.picking = False
+        self._hang([t for t in self.tiles if keep is None or keep(t)])
+
+    def pick(self, tiles):
+        """Show only these, in this order, each with a tick to leave it out."""
+        self.picking = True
+        self._hang(list(tiles))
+
+    def _hang(self, tiles):
+        self.shown = tiles
         self.offset = self.target = 0.0
         self.cursor = None
         self.itemconfigure(self.ring, state="hidden")
@@ -329,6 +342,8 @@ class PhotoWall(tk.Canvas):
     # ---- thumbnails
     def _want(self, tile):
         side = self.cell - self.gap
+        if self.picking:
+            return      # the squares are there already
         if tile.loading or tile.broken or (tile.thumb and tile.thumb.width >= side):
             return      # a smaller thumbnail is loaded again, so that it stays sharp
         if self.converting and not tile.output:
@@ -383,7 +398,9 @@ class PhotoWall(tk.Canvas):
         if tile.flash:
             t = (now - tile.flash) / .7
             glow = (1 - t) ** 2 if 0 <= t < 1 else 0.0
-        picture = frame or tile.thumb
+        if self.picking:
+            lit = 1.0 if tile.picked else .25
+        picture = tile.square if self.picking else frame or tile.thumb
         if picture is None:
             picture = Image.new("RGB", (side, side), RAISED if lit > .5 else PANEL)
         elif picture.size != (side, side):
@@ -396,7 +413,10 @@ class PhotoWall(tk.Canvas):
         radius = round(8 * self.scale)
         out = Image.new("RGB", (side, side), BLACK)
         out.paste(picture, mask=rounded_mask(side, side, radius))
-        if lit > .5:
+        if self.picking:
+            size, pad = round(26 * self.scale), round(10 * self.scale)
+            out.paste(_tick_badge(size, tile.picked), (side - pad - size, pad), rounded_mask(size, size, size // 2))
+        elif lit > .5:
             self._badges(out, tile, side)
         self.pictures[index] = ImageTk.PhotoImage(out, master=self)
         self.itemconfigure(self.items[index], image=self.pictures[index])
@@ -530,7 +550,7 @@ class PhotoWall(tk.Canvas):
             return
         self._stop_clip()
         self.pointed = tile
-        if tile and not self.converting:
+        if tile and not self.converting and not self.picking:
             self.hover_timer = self.after(HOVER_DELAY, self._start_clip)
 
     def _start_clip(self):
@@ -577,8 +597,26 @@ class PhotoWall(tk.Canvas):
 
     def _release(self, event):
         if not self.drag:
-            self._open(self._at(event.x, event.y))
+            index = self._at(event.x, event.y)
+            if index is not None and self.picking and self._on_tick(index, event):
+                self._toggle(index)
+            else:
+                self._open(index)
         self.drag = None
+
+    def _on_tick(self, index, event):
+        x, y = self._spot(index)
+        reach = round(46 * self.scale)      # larger than the tick, so it is easy to hit
+        return event.x > x + self.cell - self.gap - reach and event.y < y + reach
+
+    def _toggle(self, index):
+        if index is None:
+            return
+        tile = self.shown[index]
+        tile.picked = not tile.picked
+        self._redraw(tile)
+        if self.on_pick:
+            self.on_pick()
 
     def _move(self, step):
         if not self.shown:
@@ -602,6 +640,17 @@ class PhotoWall(tk.Canvas):
         if index is not None and self.on_open:
             self._stop_clip()
             self.on_open(index)
+
+
+@lru_cache(maxsize=None)
+def _tick_badge(size, picked):
+    if picked:
+        return _status_badge(size, True)
+    big = size * 4
+    image = Image.new("RGB", (big, big), INK)
+    edge = round(big * .09)
+    ImageDraw.Draw(image).ellipse((edge, edge, big - edge, big - edge), fill=PANEL)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
 @lru_cache(maxsize=None)

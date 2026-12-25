@@ -79,14 +79,18 @@ def scene(seed, moment, size):
     return image
 
 
-def make(folder, count, ffmpeg, broken=()):
-    """Write count Live Photos named IMG_0001 and up; those in broken get a damaged video."""
+def make(folder, count, ffmpeg, broken=(), faces=None):
+    """Write count Live Photos named IMG_0001 and up; those in broken get a damaged video.
+
+    faces gives some numbers a drawn person instead, with face()'s settings.
+    """
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     for number in range(1, count + 1):
         size = (900, 1200) if number % 3 else (1200, 900)
         name = folder / f"IMG_{number:04}"
-        scene(number, 0, size).save(name.with_suffix(".JPG"), quality=90)
+        person = face(**faces[number]) if faces and number in faces else None
+        (person or scene(number, 0, size)).save(name.with_suffix(".JPG"), quality=90)
         if number in broken:
             name.with_suffix(".MOV").write_bytes(b"not a video")
             continue
@@ -95,3 +99,41 @@ def make(folder, count, ffmpeg, broken=()):
         subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{small[0]}x{small[1]}",
                         "-r", "10", "-i", "pipe:0", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                         str(name.with_suffix(".MOV"))], input=frames, check=True)
+
+
+def face(size=1000, eyes_open=True, smile=True, backdrop=1):
+    """A drawn person, close enough to the real thing for the face models to find."""
+    s = size / 1000
+    image = scene(backdrop, 0, (size, size)).filter(ImageFilter.GaussianBlur(14 * s))
+    draw = ImageDraw.Draw(image)
+
+    def oval(x, y, w, h, fill):
+        draw.ellipse(((x - w) * s, (y - h) * s, (x + w) * s, (y + h) * s), fill=fill)
+
+    oval(500, 1010, 330, 260, "#2F4B6E")                    # shoulders
+    draw.rounded_rectangle((430 * s, 640 * s, 570 * s, 820 * s), 40 * s, fill="#B97F5E")
+    oval(500, 400, 222, 260, "#2A1A14")                     # hair
+    for x in (302, 698):
+        oval(x, 470, 26, 52, "#C68B69")                     # ears
+    oval(500, 480, 192, 250, "#D9A07C")
+    oval(500, 610, 130, 110, "#D59B77")
+    draw = ImageDraw.Draw(image)
+    for side in (-1, 1):
+        x = 500 + side * 82
+        draw.line([((x - 48) * s, 392 * s), (x * s, 374 * s), ((x + 48) * s, 392 * s)], fill="#2A1A14", width=round(16 * s), joint="curve")
+        if eyes_open:
+            oval(x, 446, 42, 22, "#FBF8F4")
+            oval(x, 446, 20, 21, "#4A2E1E")
+            oval(x, 446, 9, 9, "#080504")
+            oval(x + 6, 439, 4, 4, "#FFFFFF")
+            draw.arc(((x - 44) * s, 420 * s, (x + 44) * s, 474 * s), 190, 350, fill="#2A1A14", width=round(7 * s))
+        else:
+            draw.arc(((x - 42) * s, 424 * s, (x + 42) * s, 464 * s), 10, 170, fill="#2A1A14", width=round(8 * s))
+    draw.line([(492 * s, 450 * s), (478 * s, 550 * s), (500 * s, 566 * s), (526 * s, 552 * s)],
+              fill="#B57A58", width=round(9 * s), joint="curve")
+    if smile:
+        draw.chord((420 * s, 560 * s, 580 * s, 672 * s), 8, 172, fill="#A33D3D")
+        draw.chord((436 * s, 572 * s, 564 * s, 650 * s), 14, 166, fill="#FFFFFF")
+    else:
+        draw.line([(440 * s, 630 * s), (560 * s, 630 * s)], fill="#A33D3D", width=round(16 * s))
+    return image.filter(ImageFilter.GaussianBlur(1.2 * s))

@@ -89,6 +89,17 @@ def describe_time_left(elapsed, done, total):
     return f"About {count_of(round(seconds / 3600), 'hour')} left"
 
 
+def describe_picks(number, good_enough, unreadable=0):
+    """Headline and detail for the photos chosen as profile pictures."""
+    missed = f" {count_of(unreadable, 'photo')} could not be opened." if unreadable else ""
+    if not number:
+        return "No clear faces found", "A DP needs one face, sharp and close enough to see." + missed
+    if not good_enough:
+        return "Nothing stands out as a DP", f"{'This is' if number == 1 else 'These are'} the closest. Click a photo to see what holds it back." + missed
+    return (f"{count_of(number, 'photo')} would make a good DP",
+            "Best first, cut square for your profile. Untick any you don't want." + missed)
+
+
 def problem_in(result):
     """What went wrong with a photo, or an empty string."""
     if result["status"] in CONVERTED:
@@ -221,11 +232,14 @@ class App(tk.Tk):
         self.problems_btn = Button(self.left_side, "Show problems", self.toggle_problems, scale=scale)
         self.main_btn = Button(self.right_side, "Convert", self.start, scale=scale, main=True)
         self.second_btn = Button(self.right_side, "Convert another folder", self.pick_folder, scale=scale)
+        self.dp_btn = Button(self.right_side, "Find DP photos", self.find_portraits, scale=scale)
         self.cancel_btn = Button(self.right_side, "Cancel", self.cancel, scale=scale)
+        self.back_btn = Button(self.left_side, "Back to all photos", self.leave_portraits, scale=scale)
 
         self.stage = tk.Frame(self, bg=BLACK)
         self.stage.pack(fill="both", expand=True)
-        self.wall = PhotoWall(self.stage, self.loader, scale=scale, motion=animations_allowed(), on_open=self._view)
+        self.wall = PhotoWall(self.stage, self.loader, scale=scale, motion=animations_allowed(), on_open=self._view,
+                              on_pick=self._picks_changed)
         self.wall_margin = {"fill": "both", "expand": True, "padx": (edge, px(20))}
         self._build_empty()
         self._build_options()
@@ -316,9 +330,10 @@ class App(tk.Tk):
 
     # ---- which controls are showing
     def _set_state(self, name):
-        """name is empty, looking, ready, converting or finished."""
+        """name is empty, looking, ready, converting, finished, judging or picks."""
         self.state_name = name
-        for widget in (self.hdr_switch, self.unusual, self.problems_btn, self.main_btn, self.second_btn, self.cancel_btn):
+        for widget in (self.hdr_switch, self.unusual, self.problems_btn, self.main_btn, self.second_btn, self.cancel_btn,
+                       self.dp_btn, self.back_btn):
             widget.pack_forget()
         self.change_btn.pack_forget()
         if name == "empty":
@@ -338,12 +353,18 @@ class App(tk.Tk):
             self._show_unusual()
         if name == "ready":
             self.main_btn.command = self.start
+            self.main_btn.set_enabled(True)
             self.main_btn.pack(side="right")
-        if name == "converting":
+            self.dp_btn.pack(side="right", padx=self.px(12))
+        if name == "picks":
+            self.main_btn.pack(side="right")
+            self.back_btn.pack(side="left")
+        if name in ("converting", "judging"):
+            self.cancel_btn.command = self.cancel if name == "converting" else self.leave_portraits
             self.cancel_btn.set_text("Cancel")
             self.cancel_btn.set_enabled(True)
             self.cancel_btn.pack(side="right")
-        if name == "converting":
+        if name in ("converting", "judging", "picks"):
             self.options_btn.pack_forget()
         else:
             self.options_btn.pack(side="right")
@@ -442,7 +463,8 @@ class App(tk.Tk):
         if skipped:
             notes.append(f"{count_of(skipped, 'other file')} without a matching photo or video will be skipped.")
         self._say(count_of(len(tiles), "Live Photo"), " ".join(notes))
-        self.main_btn.set_text("Convert again" if not fresh else f"Convert {count_of(fresh, 'photo')}")
+        self.convert_words = "Convert again" if not fresh else f"Convert {count_of(fresh, 'photo')}"
+        self.main_btn.set_text(self.convert_words)
         self._set_state("ready")
         self.wall.show(tiles)
         self.update_idletasks()
@@ -468,6 +490,8 @@ class App(tk.Tk):
         tile.message = problem_in(result) or warnings
 
     def _describe(self, tile):
+        if self.wall.picking:
+            return tile.portrait.words()
         if tile.status == "problem":
             return tile.message
         if tile.status == "done":
@@ -577,15 +601,21 @@ class App(tk.Tk):
         if self.closing:
             return
         headline, detail = describe_outcome(self.results, self.total)
-        problems = [t for t in self.wall.tiles if t.status == "problem"]
+        problems = any(t.status == "problem" for t in self.wall.tiles)
         complete = len(self.results) >= self.total
         if not complete and not self.cancelled:
             detail = "The converter stopped early. Options has the technical log. " + detail
         self._say(headline, detail)
         self._progress(1 if complete else len(self.results) / max(1, self.total))
-        self._set_state("finished")
+        self._show_finished()
         self.wall.lights_up(wave=complete and not problems)
-        if problems:
+        if self.focus_displayof() is None:
+            self._ask_for_attention()
+
+    def _show_finished(self):
+        self._set_state("finished")
+        complete = len(self.results) >= self.total
+        if any(t.status == "problem" for t in self.wall.tiles):
             self.problems_btn.set_text("Show problems")
             self.problems_btn.pack(side="left")
         if complete and any(t.output for t in self.wall.tiles):
@@ -594,10 +624,10 @@ class App(tk.Tk):
         else:
             self.main_btn.set_text("Try again" if complete or not self.cancelled else "Carry on")
             self.main_btn.command = self.start
+        self.main_btn.set_enabled(True)
         self.main_btn.pack(side="right")
-        self.second_btn.pack(side="right", padx=self.px(12))
-        if self.focus_displayof() is None:
-            self._ask_for_attention()
+        self.dp_btn.pack(side="right", padx=self.px(12))
+        self.second_btn.pack(side="right")
 
     def _ask_for_attention(self):
         if os.name == "nt":
@@ -622,6 +652,112 @@ class App(tk.Tk):
                 os.killpg(process.pid, signal.SIGTERM)
         except OSError:
             pass
+
+    # ---- profile pictures
+    def find_portraits(self):
+        """Look through the photos for the ones that would make a good DP."""
+        self._close_options()
+        self.before = self.state_name, self.headline["text"], self.detail["text"], self.share
+        self.search += 1
+        search, tiles = self.search, self.wall.tiles
+        self.wall.filter(None)
+        waiting = [t for t in tiles if t.portrait is None]
+        self.judged, self.to_judge, self.started = 0, len(waiting), time.monotonic()
+        if not waiting:
+            self._show_portraits()
+            return
+        self._say(f"0 of {len(waiting):,}", "Looking for faces, open eyes, sharpness and good light")
+        self._progress(0)
+        self._set_state("judging")
+        from live2motion_portraits import judge_all
+        # An original may have been moved after it was converted.
+        photos = [t.output if t.output and not Path(t.photo).is_file() else t.photo for t in waiting]
+        judge_all(photos, lambda number, portrait: self.inbox.put((self._judged, search, waiting[number], portrait)),
+                  lambda: search == self.search)
+
+    def _judged(self, search, tile, portrait):
+        tile.portrait = portrait
+        if search != self.search:
+            return
+        self.judged += 1
+        self._progress(self.judged / self.to_judge)
+        detail = self.detail["text"]
+        if self.judged >= 8:
+            detail = describe_time_left(time.monotonic() - self.started, self.judged, self.to_judge)
+        self._say(f"{self.judged:,} of {self.to_judge:,}", detail)
+        if self.judged == self.to_judge:
+            self._show_portraits()
+
+    def _show_portraits(self):
+        from io import BytesIO
+        from PIL import Image
+        from live2motion_portraits import choose
+        chosen, good_enough = choose([(t.photo, t.portrait) for t in self.wall.tiles])
+        picks = [self.by_photo[photo] for photo, _portrait in chosen]
+        for tile in picks:
+            tile.square = Image.open(BytesIO(tile.portrait.preview)).convert("RGB")
+            tile.picked = good_enough
+        self._say(*describe_picks(len(picks), good_enough, sum(t.portrait is None for t in self.wall.tiles)))
+        self._progress(0)
+        self._set_state("picks")
+        self.wall.pick(picks)
+        self._picks_changed()
+        if not picks:
+            self.main_btn.pack_forget()
+        self.wall.focus_set()
+
+    def _picks_changed(self):
+        number = sum(t.picked for t in self.wall.shown)
+        self.main_btn.command = self.save_portraits
+        self.main_btn.set_text(f"Save {count_of(number, 'DP photo')}" if number else "Save DP photos")
+        self.main_btn.set_enabled(number > 0)
+
+    def leave_portraits(self):
+        self.search += 1        # stops the search, if it is still going
+        name, headline, detail, share = self.before
+        for tile in self.wall.tiles:
+            tile.square = None
+        self._say(headline, detail)
+        self._progress(share)
+        if name == "finished":
+            self._show_finished()
+        else:
+            self.main_btn.set_text(self.convert_words)
+            self._set_state(name)
+        self.wall.filter(None)
+
+    def save_portraits(self):
+        folder = Path(self.output_path.get()) / "DP_Photos"
+        search, picks = self.search, [t for t in self.wall.shown if t.picked]
+        self.main_btn.set_text("Saving")
+        self.main_btn.set_enabled(False)
+
+        def work():
+            from live2motion_portraits import save
+            saved, problem = 0, ""
+            for tile in picks:
+                source = tile.output if tile.output and not Path(tile.photo).is_file() else tile.photo
+                try:
+                    save(source, tile.portrait, folder)
+                    saved += 1
+                except Exception as exc:        # carry on with the others
+                    problem = str(exc)
+            self.inbox.put((self._saved_portraits, search, folder, saved, len(picks), problem))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _saved_portraits(self, search, folder, saved, wanted, problem):
+        if search != self.search or self.state_name != "picks":
+            return
+        if saved < wanted:
+            messagebox.showerror("Not all photos were saved", f"{wanted - saved} could not be saved in {folder}.\n\n{problem}")
+        if not saved:
+            self._picks_changed()
+            return
+        self._say(f"{count_of(saved, 'DP photo')} saved", f"In {folder}. Your originals are unchanged.")
+        self.main_btn.set_text("Open DP photos")
+        self.main_btn.command = lambda: self._open_path(folder)
+        self.main_btn.set_enabled(True)
 
     # ---- looking at results
     def _view(self, index):

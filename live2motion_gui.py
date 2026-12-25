@@ -34,6 +34,8 @@ if __name__ == "__main__":
             import imageio_ffmpeg
             import pillow_heif  # noqa: F401
             from PIL import Image  # noqa: F401
+            from live2motion_faces import networks
+            networks()      # the bundled face models load
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
             if os.name == "nt":      # Linux test machines may have no screen
                 import tkinter

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- "Find DP photos" looks through the photos in the window for the ones that would make a good profile picture: a clear, sharp face with open eyes and good light, facing the camera. It shows the best first, one from each moment, cut square. Untick any you don't want and save the rest as JPEGs in `DP_Photos`, beside the converted photos. The photos are judged on the PC and never uploaded, and the originals are not changed.
+
 ## v1.5.5
 
 HDR photos now play motion too, the app has a new window, and Windows gets an installer.
