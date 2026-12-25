@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-APP_VERSION = "v1.5.6-beta"
+APP_VERSION = "v1.5.7-beta"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 

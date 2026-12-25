@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.5.7-beta
+
+A new look for the app, and faster conversion of HDR photos. The photo picker is still in beta.
 
 ### Changed
+- The app window has a new look: edge to edge, on pure black with champagne gold. Photos fill the window in their own shapes, a large count shows progress while converting, and the best photos are shown one at a time, large, the way they will look when used. What the app does is unchanged.
 - HDR photos whose Live Photo video is also HDR take about 30% less time at 24 MP, measured on a Windows test machine. The video is made smaller before its colours are converted, colours are looked up in a table instead of being calculated for every pixel, and the video and the photo are converted at the same time. The still picture and its HDR data are unchanged. The video keeps the same format and look; its colours differ by less than half a step in 255 on average.
 
 ## v1.5.6-beta
