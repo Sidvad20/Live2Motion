@@ -78,30 +78,6 @@ jobs:
             }
           }
 
-      - name: Build single-file GUI executable
-        env:
-          L2M_ONEFILE_NAME: Live2Motion
-        run: python -m PyInstaller --noconfirm --distpath dist-onefile --workpath build/onefile Live2MotionOneFile.spec
-
-      - name: Smoke-test single-file runtime, conversion and GUI startup
-        shell: pwsh
-        run: |
-          $exe = (Resolve-Path ".\dist-onefile\Live2Motion.exe").Path
-          $p = Start-Process -FilePath $exe -ArgumentList "--l2m-self-test" -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "Single-file runtime or FFmpeg self-test failed." }
-          python packaging/smoke_onefile_convert.py $exe
-          if ($LASTEXITCODE -ne 0) { throw "Single-file conversion smoke test failed." }
-          $app = Start-Process -FilePath $exe -PassThru
-          try {
-            Start-Sleep -Seconds 15
-            $app.Refresh()
-            if ($app.HasExited) { throw "Single-file GUI exited during startup with code $($app.ExitCode)." }
-            Write-Host "Single-file GUI startup OK."
-          }
-          finally {
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
-          }
-
       - name: Record FFmpeg build information
         shell: pwsh
         run: |
@@ -153,13 +129,35 @@ jobs:
           New-Item -ItemType Directory -Force ".\release" | Out-Null
           $version = "${{ steps.rel.outputs.version }}"
           Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version.zip" -CompressionLevel Optimal
-          # Single-file exe plus the same licence texts and notices as a separate download.
-          Copy-Item ".\dist-onefile\Live2Motion.exe" ".\release\Live2Motion-Windows-x64-$version.exe"
-          $lic = ".\build\onefile-licenses"
-          New-Item -ItemType Directory -Force $lic | Out-Null
-          Copy-Item -Recurse ".\dist\Live2Motion\licenses" $lic
-          Copy-Item ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt", ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt", README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md $lic
-          Compress-Archive -Path "$lic\*" -DestinationPath ".\release\Live2Motion-Windows-x64-$version-licenses.zip" -CompressionLevel Optimal
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          # Same folder as the ZIP, licence texts included.
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc /Qp "/DAppVersion=${{ steps.rel.outputs.version }}" "/DSourceDir=$PWD\dist\Live2Motion" "/DOutputDir=$PWD\release" packaging\Live2Motion.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
+
+      - name: Smoke-test installer, installed app and uninstaller
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path ".\release\*-Setup.exe").Path
+          $dir = "$env:LOCALAPPDATA\Programs\Live2Motion"
+          $silent = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          $p = Start-Process $setup -ArgumentList $silent -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installer exited with code $($p.ExitCode)." }
+          if (-not (Test-Path "$dir\licenses\GPL-3.0.txt")) { throw "Licence texts missing from the installed app." }
+          $p = Start-Process "$dir\Live2Motion.exe" -ArgumentList "--l2m-self-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installed runtime or FFmpeg self-test failed." }
+          python packaging/smoke_onefile_convert.py "$dir\Live2Motion.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Installed app conversion smoke test failed." }
+          # The installed app must not unpack itself on launch; that took 3-5 s here, this takes under 1 s.
+          ./packaging/measure_startup.ps1 -Exe "$dir\Live2Motion.exe" -MaxSeconds 2.5
+          Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
+          # The uninstaller finishes from a temporary copy of itself.
+          foreach ($i in 1..30) { if (-not (Test-Path "$dir\Live2Motion.exe")) { break }; Start-Sleep 1 }
+          if (Test-Path "$dir\Live2Motion.exe") { throw "Uninstall left the app behind." }
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -181,7 +179,7 @@ jobs:
           prerelease: ${{ steps.rel.outputs.prerelease == 'true' }}
           make_latest: ${{ steps.rel.outputs.prerelease == 'true' && 'false' || 'true' }}
           generate_release_notes: true
-          body: ${{ steps.rel.outputs.prerelease == 'true' && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required. Download the ZIP for the portable folder build, or the single .exe to run without extracting (it starts a few seconds slower); the -licenses.zip holds the third-party licence texts for the single exe.' || 'Stable release. Converts iPhone Live Photos (HEIC/JPG + MOV) into Google Motion Photos on Windows, entirely on your PC. Strict Google Motion Photo 1.0 SDR output is the default; Samsung SEF and Ultra HDR are opt-in. Download the single .exe to run without extracting (it starts a few seconds slower), or the ZIP for the portable folder build. The -licenses.zip holds the third-party licence texts for the single exe. See CHANGELOG.md for details.' }}
+          body: ${{ steps.rel.outputs.prerelease == 'true' && 'Beta pre-release. Strict Google Motion Photo 1.0 SDR packaging is the default. Samsung SEF and Ultra HDR are opt-in secondary profiles. Real-device Google Photos playback validation is still required. Download the -Setup.exe to install the app (no administrator rights needed), or the ZIP for the portable folder build.' || 'Stable release. Converts iPhone Live Photos (HEIC/JPG + MOV) into Google Motion Photos on Windows, entirely on your PC. Strict Google Motion Photo 1.0 SDR output is the default; Samsung SEF and Ultra HDR are opt-in. Download the -Setup.exe to install the app (no administrator rights needed), or the ZIP for the portable folder build. See CHANGELOG.md for details.' }}
           overwrite_files: true
           files: |
             release/*.zip

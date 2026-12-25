@@ -6,8 +6,8 @@
 - [ ] Packaged runtime / FFmpeg smoke test passes
 - [ ] Actual Windows GUI startup smoke test passes
 - [ ] Portable ZIP artifact is created
-- [ ] Single-file exe passes its self-test, conversion and GUI startup smoke tests
-- [ ] Single-file exe and its `-licenses.zip` are attached next to the ZIP
+- [ ] Installer passes its install, self-test, conversion, startup-time and uninstall smoke tests
+- [ ] `-Setup.exe` installer is attached next to the ZIP
 - [ ] ZIP contains `licenses/` with GPL-2.0, GPL-3.0, LGPL-3.0, python, pillow, pillow-heif, numpy, imageio-ffmpeg, pyinstaller and libultrahdr licence files
 - [ ] `THIRD_PARTY_NOTICES.md` matches the bundled component versions (FFmpeg, pillow-heif and its libraries, numpy, Python)
 
