@@ -1,0 +1,80 @@
+name: TEMP startup benchmark
+on:
+  push:
+    branches: ["claude/project-thread-ryahfh"]
+    paths: [".github/workflows/tmp-startup-bench.yml"]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.11" }
+      - run: python -m pip install -q pillow imageio-ffmpeg==0.8.2
+      - name: Fetch released builds and build the installer from the released ZIP
+        shell: pwsh
+        run: |
+          $u = "https://github.com/Sidvad20/Live2Motion/releases/download/v1.5.4/Live2Motion-Windows-x64-v1.5.4"
+          mkdir b | Out-Null
+          Invoke-WebRequest "$u.exe" -OutFile b\onefile.exe
+          Invoke-WebRequest "$u.zip" -OutFile b\p.zip
+          Expand-Archive b\p.zip b\zip
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp /DAppVersion=v1.5.4 "/DSourceDir=$PWD\b\zip" "/DOutputDir=$PWD\b" packaging\Live2Motion.iss
+          if ($LASTEXITCODE) { throw "iscc" }
+          Get-ChildItem b | Format-Table Name, Length
+          $t = Measure-Command { Start-Process b\Live2Motion-Windows-x64-v1.5.4-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait }
+          "install seconds: $($t.TotalSeconds)"
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Live2Motion" | Format-Table Name, Length
+      - name: Startup, Defender as the runner ships it
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AntivirusEnabled
+          foreach ($e in "b\onefile.exe", "b\zip\Live2Motion.exe", "$env:LOCALAPPDATA\Programs\Live2Motion\Live2Motion.exe") { "== $e"; ./packaging/measure_startup.ps1 -Exe $e -Runs 4 }
+      - name: Startup, Defender real-time scanning on
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Get-MpPreference | Select-Object -Expand ExclusionPath
+          Get-MpPreference | Select-Object -Expand ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          Start-Sleep 10
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AntivirusEnabled
+          foreach ($e in "b\onefile.exe", "b\zip\Live2Motion.exe", "$env:LOCALAPPDATA\Programs\Live2Motion\Live2Motion.exe") { "== $e"; ./packaging/measure_startup.ps1 -Exe $e -Runs 4 }
+      - name: Conversion, and how often the single exe unpacks
+        run: |
+          python - <<'PY'
+          import glob, os, subprocess, tempfile, threading, time, shutil
+          from pathlib import Path
+          import imageio_ffmpeg
+          from PIL import Image
+          r = Path(tempfile.mkdtemp()); src = r/"src"; src.mkdir()
+          Image.effect_noise((4032,3024), 40).convert("RGB").save(src/"IMG_0.JPG", quality=90)
+          subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-loglevel","error","-f","lavfi","-i","testsrc=size=1920x1080:rate=30:duration=3","-c:v","libx264","-pix_fmt","yuv420p",str(src/"IMG_0.MOV")],check=True)
+          for i in range(1,12):
+              for x in ("JPG","MOV"): shutil.copy(src/f"IMG_0.{x}", src/f"IMG_{i}.{x}")
+          mei = lambda: set(glob.glob(os.path.join(tempfile.gettempdir(),"_MEI*")))
+          for rep in range(2):
+              for name, exe in (("onefile", "b/onefile.exe"), ("zip", "b/zip/Live2Motion.exe")):
+                  before, seen, stop = mei(), set(), threading.Event()
+                  def watch():
+                      while not stop.wait(0.05): seen.update(mei()-before)
+                  t = threading.Thread(target=watch); t.start(); out = r/f"{name}{rep}"; log = r/f"{name}{rep}.log"; log.touch()
+                  s = time.time()
+                  p = subprocess.run([os.path.abspath(exe),"--l2m-worker",str(src),"-o",str(out),"-j","4","--gui"], env=dict(os.environ, LIVE2MOTION_WORKER_LOG=str(log)))
+                  el = time.time()-s; stop.set(); t.join()
+                  print(name, "exit", p.returncode, "seconds", round(el,2), "unpack folders", len(seen), "outputs", len(list((out/"Motion_Photos").rglob("*.[jJ]*"))), flush=True)
+          PY
+        shell: bash
+      - name: Upgrade and uninstall
+        shell: pwsh
+        run: |
+          $d = "$env:LOCALAPPDATA\Programs\Live2Motion"
+          Set-Content "$d\_internal\stale.dll" x; Set-Content "$d\mine.txt" x
+          Start-Process b\Live2Motion-Windows-x64-v1.5.4-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          "stale after upgrade: $(Test-Path "$d\_internal\stale.dll"); user file kept: $(Test-Path "$d\mine.txt")"
+          "start menu: $(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Live2Motion.lnk")"
+          Start-Process "$d\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait; Start-Sleep 3
+          "left after uninstall:"; Get-ChildItem $d -Recurse -ErrorAction SilentlyContinue | Select-Object -Expand FullName
