@@ -22,7 +22,7 @@ a = Analysis(
     ["live2motion_gui.py"],
     pathex=[],
     binaries=ff_binaries + heif_binaries + bridge_binaries,
-    datas=ff_datas + heif_datas,
+    datas=ff_datas + heif_datas + [("live2motion_models.npz", ".")],
     hiddenimports=ff_hidden + heif_hidden + [
         "live2motion",
         "live2motion_workflow",

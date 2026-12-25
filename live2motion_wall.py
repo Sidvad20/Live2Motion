@@ -101,6 +101,11 @@ class Button(tk.Label):
                     font.metrics("linespace") + round(2 * self.pad_y * self.scale))
         self._paint()
 
+    def set_chosen(self, chosen):
+        """Mark this as the one that is showing, of a few that take turns."""
+        self.colours, self.ink = ((GOLD, GOLD_HOVER), "#1B1408") if chosen else ((RAISED, RAISED_HOVER), INK)
+        self.set_enabled(self.enabled)
+
     def set_enabled(self, enabled):
         self.enabled = enabled
         self.configure(fg=self.ink if enabled else "#6E675D", cursor="hand2" if enabled else "arrow")
@@ -195,6 +200,16 @@ class Tile:
     arriving: bool = False      # done, and lights up once its picture is loaded
     fade: tuple = None          # (from, to, start time, seconds)
     flash: float = 0.0          # when its flash starts
+    verdicts: dict = field(default=None, repr=False)        # its worth for each use, once judged
+
+
+@dataclass(eq=False)
+class Pick(Tile):
+    """A photo chosen for one use, shown the way it will look there."""
+    look: Image.Image = field(default=None, repr=False)
+    words: str = ""
+    picked: bool = True
+    top: bool = False           # the best of all
 
 
 class PhotoWall(tk.Canvas):
@@ -204,12 +219,13 @@ class PhotoWall(tk.Canvas):
     and lights up when it is done.
     """
 
-    def __init__(self, parent, loader, *, scale, motion=True, on_open=None):
+    def __init__(self, parent, loader, *, scale, motion=True, on_open=None, on_pick=None):
         super().__init__(parent, bg=BLACK, highlightthickness=0, bd=0, takefocus=1)
+        self.on_pick, self.picking, self.circles, self.tall = on_pick, False, False, 1.0
         self.loader, self.scale, self.motion, self.on_open = loader, scale, motion, on_open
         self.tiles, self.shown = [], []
         self.items, self.pictures = {}, {}
-        self.cell, self.columns, self.left = 1, 1, 0
+        self.cell, self.high, self.columns, self.left = 1, 1, 1, 0      # cell and high are the size of a place, with its gap
         self.gap = round(6 * scale)
         self.offset = self.target = 0.0
         self.converting = False
@@ -238,7 +254,7 @@ class PhotoWall(tk.Canvas):
                           ("End", lambda: len(self.shown))):
             self.bind(f"<{key}>", lambda _e, step=step: self._move(step()))
         self.bind("<Return>", lambda _e: self._open(self.cursor))
-        self.bind("<space>", lambda _e: self._open(self.cursor))
+        self.bind("<space>", lambda _e: self._toggle(self.cursor) if self.picking else self._open(self.cursor))
         self.bind("<FocusOut>", lambda _e: self.itemconfigure(self.ring, state="hidden"))
 
     # ---- what is on the wall
@@ -251,7 +267,16 @@ class PhotoWall(tk.Canvas):
         self.filter(None)
 
     def filter(self, keep):
-        self.shown = [t for t in self.tiles if keep is None or keep(t)]
+        self.picking, self.circles, self.tall = False, False, 1.0
+        self._hang([t for t in self.tiles if keep is None or keep(t)])
+
+    def pick(self, picks, circles=False, tall=1.0):
+        """Show picks in this order, each with a tick to leave it out: as circles, or tall times as high as wide."""
+        self.picking, self.circles, self.tall = True, circles, tall
+        self._hang(list(picks))
+
+    def _hang(self, tiles):
+        self.shown = tiles
         self.offset = self.target = 0.0
         self.cursor = None
         self.itemconfigure(self.ring, state="hidden")
@@ -269,14 +294,18 @@ class PhotoWall(tk.Canvas):
         columns = max(3, usable // smallest)
         for candidate in range(1, columns + 1):
             cell = min(largest, usable // candidate)
-            if math.ceil(count / candidate) * cell <= height:
+            if math.ceil(count / candidate) * self._height_of(cell) <= height:
                 columns = candidate
                 break
         self.columns, self.cell = columns, min(largest, usable // columns)
+        self.high = self._height_of(self.cell)
         self.left = (usable - min(count, columns) * self.cell) // 2 if count <= columns else (usable - columns * self.cell) // 2
         self.offset = self.target = min(self.target, self._furthest())
         self._clear()
         self._render()
+
+    def _height_of(self, cell):
+        return round((cell - self.gap) * self.tall) + self.gap
 
     def _clear(self):
         for item in self.items.values():
@@ -286,16 +315,16 @@ class PhotoWall(tk.Canvas):
 
     def _furthest(self):
         rows = math.ceil(len(self.shown) / self.columns)
-        return max(0, rows * self.cell - self.winfo_height())
+        return max(0, rows * self.high - self.winfo_height())
 
     def _visible(self):
-        first = int(self.offset // self.cell) * self.columns
-        last = (int((self.offset + self.winfo_height()) // self.cell) + 1) * self.columns
+        first = int(self.offset // self.high) * self.columns
+        last = (int((self.offset + self.winfo_height()) // self.high) + 1) * self.columns
         return range(max(0, first), min(len(self.shown), last))
 
     def _spot(self, index):
         row, column = divmod(index, self.columns)
-        return self.left + column * self.cell, row * self.cell - round(self.offset)
+        return self.left + column * self.cell, row * self.high - round(self.offset)
 
     def _render(self):
         if not self.shown:
@@ -329,6 +358,8 @@ class PhotoWall(tk.Canvas):
     # ---- thumbnails
     def _want(self, tile):
         side = self.cell - self.gap
+        if self.picking:
+            return      # the squares are there already
         if tile.loading or tile.broken or (tile.thumb and tile.thumb.width >= side):
             return      # a smaller thumbnail is loaded again, so that it stays sharp
         if self.converting and not tile.output:
@@ -373,6 +404,9 @@ class PhotoWall(tk.Canvas):
             self._draw(index)
 
     def _draw(self, index, frame=None):
+        if self.picking:
+            self._draw_pick(index)
+            return
         tile, now = self.shown[index], time.monotonic()
         side = self.cell - self.gap
         lit, glow = tile.lit, 0.0
@@ -400,6 +434,39 @@ class PhotoWall(tk.Canvas):
             self._badges(out, tile, side)
         self.pictures[index] = ImageTk.PhotoImage(out, master=self)
         self.itemconfigure(self.items[index], image=self.pictures[index])
+
+    def _draw_pick(self, index):
+        pick, s = self.shown[index], self.scale
+        wide, high = self.cell - self.gap, self.high - self.gap
+        inset = round(8 * s) if self.circles else 0
+        shape = wide - 2 * inset, high - 2 * inset
+        mask = rounded_mask(*shape, shape[0] // 2 if self.circles else round(8 * s))
+        picture = pick.look.resize(shape, Image.Resampling.LANCZOS)
+        if not pick.picked:
+            picture = Image.blend(Image.new("RGB", shape), ImageOps.grayscale(picture).convert("RGB"), .4)
+        out = Image.new("RGB", (wide, high), BLACK)
+        if pick.top and pick.picked and self.circles:       # a gold ring around the best
+            out.paste(GOLD, (0, 0, wide, high), rounded_mask(wide, high, wide // 2))
+            edge = round(3 * s)
+            out.paste(BLACK, (edge, edge, wide - edge, high - edge), rounded_mask(wide - 2 * edge, high - 2 * edge, wide // 2 - edge))
+        out.paste(picture, (inset, inset), mask)
+        size = round(26 * s)
+        x, y = self._tick_middle()
+        out.paste(_tick_badge(size, pick.picked), (x - size // 2, y - size // 2), rounded_mask(size, size, size // 2))
+        if pick.top and pick.picked:
+            label = _top_badge(round(76 * s), round(24 * s))
+            at = ((wide - label.width) // 2, high - label.height) if self.circles else (round(10 * s), round(10 * s))
+            out.paste(label, at, rounded_mask(*label.size, label.height // 2))
+        self.pictures[index] = ImageTk.PhotoImage(out, master=self)
+        self.itemconfigure(self.items[index], image=self.pictures[index])
+
+    def _tick_middle(self):
+        """Where the tick is on a pick: in the corner, or on the edge of the circle."""
+        wide = self.cell - self.gap
+        if self.circles:
+            away = round(wide / 2 * .72)
+            return wide // 2 + away, wide // 2 - away
+        return wide - round(23 * self.scale), round(23 * self.scale)
 
     def _badges(self, out, tile, side):
         s = self.scale
@@ -446,7 +513,7 @@ class PhotoWall(tk.Canvas):
                 row = self.shown.index(tile) // self.columns
             except ValueError:
                 return
-            self.target = min(self._furthest(), max(0, (row + 1.5) * self.cell - self.winfo_height()))
+            self.target = min(self._furthest(), max(0, (row + 1.5) * self.high - self.winfo_height()))
         self._run()
 
     def _ignite(self, tile):
@@ -518,7 +585,7 @@ class PhotoWall(tk.Canvas):
 
     # ---- live photos under the pointer
     def _at(self, x, y):
-        column, row = int((x - self.left) // self.cell), int((y + self.offset) // self.cell)
+        column, row = int((x - self.left) // self.cell), int((y + self.offset) // self.high)
         index = row * self.columns + column
         return index if 0 <= column < self.columns and 0 <= index < len(self.shown) else None
 
@@ -530,7 +597,7 @@ class PhotoWall(tk.Canvas):
             return
         self._stop_clip()
         self.pointed = tile
-        if tile and not self.converting:
+        if tile and not self.converting and not self.picking:
             self.hover_timer = self.after(HOVER_DELAY, self._start_clip)
 
     def _start_clip(self):
@@ -577,16 +644,34 @@ class PhotoWall(tk.Canvas):
 
     def _release(self, event):
         if not self.drag:
-            self._open(self._at(event.x, event.y))
+            index = self._at(event.x, event.y)
+            if index is not None and self.picking and self._on_tick(index, event):
+                self._toggle(index)
+            else:
+                self._open(index)
         self.drag = None
+
+    def _on_tick(self, index, event):
+        (x, y), (across, down) = self._spot(index), self._tick_middle()
+        reach = round(24 * self.scale)      # larger than the tick, so it is easy to hit
+        return abs(event.x - x - across) < reach and abs(event.y - y - down) < reach
+
+    def _toggle(self, index):
+        if index is None:
+            return
+        tile = self.shown[index]
+        tile.picked = not tile.picked
+        self._redraw(tile)
+        if self.on_pick:
+            self.on_pick()
 
     def _move(self, step):
         if not self.shown:
             return
         self.cursor = 0 if self.cursor is None else min(len(self.shown) - 1, max(0, self.cursor + step))
-        top = self.cursor // self.columns * self.cell
+        top = self.cursor // self.columns * self.high
         self.touched = time.monotonic()
-        self.target = min(top, max(self.target, top + self.cell - self.winfo_height()))
+        self.target = min(top, max(self.target, top + self.high - self.winfo_height()))
         self._place_ring()
         self._run()
 
@@ -594,7 +679,7 @@ class PhotoWall(tk.Canvas):
         if self.cursor is None or self.focus_displayof() is not self:
             return
         x, y = self._spot(self.cursor)
-        self.coords(self.ring, x, y, x + self.cell - self.gap, y + self.cell - self.gap)
+        self.coords(self.ring, x, y, x + self.cell - self.gap, y + self.high - self.gap)
         self.itemconfigure(self.ring, state="normal")
         self.tag_raise(self.ring)
 
@@ -602,6 +687,25 @@ class PhotoWall(tk.Canvas):
         if index is not None and self.on_open:
             self._stop_clip()
             self.on_open(index)
+
+
+@lru_cache(maxsize=None)
+def _tick_badge(size, picked):
+    if picked:
+        return _status_badge(size, True)
+    big = size * 4
+    image = Image.new("RGB", (big, big), INK)
+    edge = round(big * .09)
+    ImageDraw.Draw(image).ellipse((edge, edge, big - edge, big - edge), fill=PANEL)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=None)
+def _top_badge(width, height):
+    image = Image.new("RGB", (width, height), GOLD)
+    ImageDraw.Draw(image).text((width / 2, height / 2), "Top pick", font=badge_font(round(height * .54)),
+                               fill="#1B1408", anchor="mm")
+    return image
 
 
 @lru_cache(maxsize=None)

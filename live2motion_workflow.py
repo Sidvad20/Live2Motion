@@ -166,7 +166,7 @@ record = make_record
 def write_reports(out_root, source_root, records):
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "schema_version": 4, "app_version": "1.5.5",
+        "schema_version": 4, "app_version": "1.5.6-beta",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "source_root": str(source_root), "output_root": str(out_root), "records": records,
     }

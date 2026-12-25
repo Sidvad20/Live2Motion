@@ -22,13 +22,13 @@ def load_still(path, box, fill):
         source.thumbnail((max(box) * 2,) * 2 if fill else box, Image.Resampling.BILINEAR, reducing_gap=2.0)
         image = ImageOps.exif_transpose(source).convert("RGB")
     if profile:
-        image = _to_srgb(image, profile)
+        image = to_srgb(image, profile)
     if fill:
         return ImageOps.fit(image, box, Image.Resampling.LANCZOS)
     return ImageOps.contain(image, box, Image.Resampling.LANCZOS)
 
 
-def _to_srgb(image, profile):
+def to_srgb(image, profile):
     """iPhone photos are Display P3; shown as they are, they look washed out."""
     import io
     from PIL import ImageCms

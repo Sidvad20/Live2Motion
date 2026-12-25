@@ -48,6 +48,20 @@ The v1.5 Ultra HDR path uses Google's libultrahdr v1.5.1, built as a separate Wi
 
 This product includes Gain Map technology under license by Adobe.
 
+## MediaPipe face models (Apache-2.0)
+
+"Find best photos" uses the models of Google's MediaPipe Face Landmarker: face detector, face landmarks and face blendshapes, float16 version 1. They run on the PC, and no photo is uploaded. `packaging/pack_models.py` changed their file format to `_internal/live2motion_models.npz`; the weights are unchanged. No MediaPipe code is included.
+
+- Licence text: `licenses/Apache-2.0.txt`
+- Source: https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task and https://github.com/google-ai-edge/mediapipe
+
+## NIMA picture model (Apache-2.0)
+
+"Find best photos" also uses idealo's NIMA aesthetic model (MobileNet), in the LiteRT Community's float16 conversion, to judge how good a whole picture looks. It runs on the PC too, and `packaging/pack_models.py` stores it in the same file with the weights unchanged. No code from either project is included.
+
+- Licence text: `licenses/Apache-2.0.txt`
+- Source: https://github.com/idealo/image-quality-assessment and https://huggingface.co/litert-community/NIMA-LiteRT
+
 ## Python runtime (PSF License)
 
 The package embeds the CPython 3.11 runtime (`_internal/python311.dll` and the standard library). CPython is distributed under the Python Software Foundation License. The Windows build of CPython also includes OpenSSL 3 (Apache-2.0), libffi (MIT), Tcl/Tk (BSD-style), bzip2, xz/liblzma, zlib, expat, SQLite and mpdecimal. The full CPython licence, including the licences of these components, is in `licenses/python/LICENSE.txt`. The Tcl/Tk licence is also in `_internal/_tk_data/license.terms`.
