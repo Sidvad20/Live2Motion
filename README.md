@@ -27,7 +27,7 @@ HDR is kept from **HEIC** photos, the iPhone's "High Efficiency" camera setting.
 2. **Press Convert.** Photos light up as each one is done.
 3. **Copy the results to your phone.** **Open converted photos** takes you to them.
 
-**Find best photos** picks the ones that would make a good profile picture or Instagram post, and saves the ones you keep as separate copies.
+**Find best photos (beta)** picks the ones that would make a good profile picture or Instagram post, and saves the ones you keep as separate copies.
 
 Your originals stay where they are. Nothing is uploaded.
 
