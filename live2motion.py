@@ -102,6 +102,57 @@ def mov_to_mp4(mov: Path, h264: bool) -> bytes:
         return out.read_bytes()
 
 
+def _h264_filter(stream_info: str) -> str:
+    """Build the colour and size filter from ffmpeg's description of the video."""
+    fields = re.search(r"yuv\w+\(([^)]*)\)", stream_info)
+    colour = next((part.strip() for part in (fields.group(1) if fields else "").split(",")
+                   if "/" in part or part.strip().startswith(("bt", "smpte"))), "")
+    names = (colour.split("/") * 3)[:3] if colour else ["unknown"] * 3
+    matrix, primaries, transfer = names
+    # zscale refuses to guess, so name whatever the video leaves out.
+    missing = [f"{key}=bt709" for key, value in (
+        ("colorspace", matrix), ("color_primaries", primaries), ("color_trc", transfer)
+    ) if value in ("unknown", "reserved")]
+    steps = ["setparams=" + ":".join(missing)] if missing else []
+    if transfer in ("arib-std-b67", "smpte2084"):
+        steps += ["zscale=t=linear:npl=203:p=709", "format=gbrpf32le", "tonemap=mobius"]
+    # Short side at most 1080 pixels, both sides even.
+    shrink = "min(1,1080/min(iw,ih))"
+    steps += [
+        f"zscale=w='2*round(iw*{shrink}/2)':h='2*round(ih*{shrink}/2)'"
+        ":p=709:t=709:m=709:r=limited",
+        "format=yuv420p", "fps=30",
+    ]
+    return ",".join(steps)
+
+
+def mov_to_hdr_photo_mp4(mov: Path, out: Path) -> None:
+    """Convert a Live Photo video to the H.264 form that plays in HDR photos.
+
+    Google Photos showed an HDR photo as a still when it held the iPhone's own
+    HEVC video, and played it with this format.
+    """
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found. Install it and add it to PATH.")
+    options = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", **NO_WINDOW}
+    described = subprocess.run([ffmpeg, "-hide_banner", "-i", str(mov)], **options).stderr
+    stream = next((line for line in described.splitlines() if "Video:" in line), "")
+    r = subprocess.run([
+        ffmpeg, "-y", "-loglevel", "error", "-i", str(mov),
+        "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1",
+        "-vf", _h264_filter(stream),
+        "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "20", "-bf", "0",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+        "-color_range", "tv", "-video_track_timescale", "30000",
+        "-c:a", "aac", "-ar", "48000", "-ac", "2",
+        "-brand", "mp42", "-movflags", "+faststart", str(out),
+    ], **options)
+    if r.returncode != 0:
+        raise RuntimeError("the video could not be converted: "
+                           + (r.stderr.strip().splitlines() or ["unknown error"])[-1])
+
+
 # ----------------------------------------------------------------------------- format
 def samsung_trailer(mp4: bytes) -> bytes:
     """Samsung Extended Format (SEF) trailer so Samsung Gallery recognises the video.
@@ -296,14 +347,17 @@ def convert(
                     ultrahdr_path,
                 )
 
+                hdr_mp4_path = scratch / "hdr_motion_video.mp4"
+                mov_to_hdr_photo_mp4(mov, hdr_mp4_path)
+
                 if samsung:
                     write_ultrahdr_hybrid_motion_photo(
-                        ultrahdr_path, mp4_path, out, presentation_timestamp_us=-1
+                        ultrahdr_path, hdr_mp4_path, out, presentation_timestamp_us=0
                     )
                     profile = "dual_google_samsung_ultrahdr"
                 else:
                     write_ultrahdr_motion_photo(
-                        ultrahdr_path, mp4_path, out, presentation_timestamp_us=-1
+                        ultrahdr_path, hdr_mp4_path, out, presentation_timestamp_us=0
                     )
                     profile = "google_motion_photo_1.0_ultrahdr"
 

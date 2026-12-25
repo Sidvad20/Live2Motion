@@ -142,7 +142,7 @@ The exact JPEG/MPF/GContainer composition must be implemented from the official 
 - Uses Google legacy Camera:MicroVideo, MicroVideoVersion, MicroVideoOffset and presentation timestamp fields.
 - Adds Samsung Camera:MotionPhoto metadata, the MotionPhoto_Data SEF record and SEFH/SEFT directory trailer.
 - The offset includes the Samsung footer bytes after the MP4.
-- For Ultra HDR, also writes a Container directory (Primary, GainMap, MotionPhoto). Google Photos does not play the video from the legacy fields alone. The MotionPhoto length runs to the end of the file, and the 24-byte SEF record header before the MP4 is GainMap padding.
+- For Ultra HDR, also writes a Container directory (Primary, GainMap, MotionPhoto). The MotionPhoto length runs to the end of the file, and the 24-byte SEF record header before the MP4 is GainMap padding.
 - Because the SEF footer follows the MP4, this is not strict Google Motion Photo 1.0. Google Photos recognition may be less reliable than the default Google-only layout.
 - Use this profile only for explicit Samsung-targeted testing; do not silently advertise it as the primary Google output.
 
@@ -150,6 +150,8 @@ The exact JPEG/MPF/GContainer composition must be implemented from the official 
 - HDR preservation is off by default.
 - When explicitly enabled and validated, write a strict Google Motion Photo 1.0 container with item order Primary, GainMap, MotionPhoto.
 - The MotionPhoto MP4 remains the terminal item when Samsung SEF is disabled.
+- The MP4 is H.264 High, 8-bit BT.709, 30 fps, no B-frames, short side at most 1080 pixels, with AAC audio. On a Galaxy S23 Ultra, Google Photos showed HDR photos holding the iPhone's HEVC video as stills, and played a test photo in this form.
+- Apple's MakerNote is blanked; all other EXIF is kept. The test photo that played had only a date and orientation, so whether H.264, the reduced EXIF or both were needed is not known.
 - If HDR reconstruction or encoding fails, fall back to the standard Google SDR Motion Photo.
 - If Samsung SEF is also explicitly enabled, the output is the legacy hybrid profile and must be tested separately in Google Photos and Samsung Gallery.
 
@@ -164,8 +166,9 @@ The exact JPEG/MPF/GContainer composition must be implemented from the official 
 - Inspect source MOV before choosing the output path.
 - Prefer stream-copy/remux into required MP4 container when codecs and stream layout permit.
 - Preserve video bit depth, transfer characteristics, colour primaries, matrix, frame rate, rotation, duration and audio where possible.
-- Do not force H.264 for HDR video.
-- Do not silently tonemap, convert PQ/HLG to SDR, change bit depth or discard Dolby Vision/HDR metadata.
+- Exception: the video inside an Ultra HDR Motion Photo is converted to H.264 (HLG/PQ is tone-mapped), because that is the form Google Photos was seen to play. SDR output keeps the original video, and the original MOV is never changed.
+- Do not force H.264 elsewhere.
+- Apart from that exception, do not silently tonemap, convert PQ/HLG to SDR, change bit depth or discard Dolby Vision/HDR metadata.
 - If stream-copy is not viable, either fail with a clear explanation or offer a separately labelled, user-approved conversion profile.
 - Record before/after ffprobe summaries and every re-encoding decision.
 

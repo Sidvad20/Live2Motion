@@ -44,23 +44,19 @@ def looks_complete(path, samsung):
 def needs_hdr_upgrade(path, photo, previous, samsung=False):
     """True when an existing output should be converted again to keep HDR and motion.
 
-    Samsung-mode HDR files from v1.5.4 and earlier lack the directory that
-    Google Photos needs to find the video. SDR files are redone only when the photo has HDR we can convert, and no earlier run already tried
-    for this output: a second attempt would fail the same way and pile up copies.
+    HDR files are redone when an earlier version wrote them in a form whose
+    motion Google Photos does not play. SDR files are redone only when the photo
+    has HDR we can convert and no earlier run already tried for this output: a
+    second attempt would fail the same way and pile up copies.
     """
     from live2motion_hdr import probe_image
-    from live2motion_motion_photo import has_ultrahdr_image, verify_ultrahdr_hybrid_motion_photo
+    from live2motion_motion_photo import has_ultrahdr_image, hdr_motion_plays
     try:
         data = path.read_bytes()
     except OSError:
         return False
     if has_ultrahdr_image(data):
-        if samsung:
-            try:
-                verify_ultrahdr_hybrid_motion_photo(data)
-            except ValueError:
-                return True
-        return False
+        return not hdr_motion_plays(data, samsung)
     if previous.get("hdr_requested") and previous.get("output") == str(path):
         return False
     try:

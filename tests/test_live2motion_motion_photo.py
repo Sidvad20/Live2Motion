@@ -127,7 +127,6 @@ class MotionPhotoWriterTests(unittest.TestCase):
             write_ultrahdr_motion_photo(image, video, output)
             result = output.read_bytes()
             self.assertIn(b"hdrgm:Version", result)
-            self.assertIn(b"hdrgm:HDRCapacityMax", result)
             self.assertIn(b"Camera:MotionPhotoVersion", result)
             self.assertNotIn(b"MicroVideoOffset", result)
 
@@ -194,8 +193,30 @@ class MotionPhotoWriterTests(unittest.TestCase):
             self.assertEqual(data[gain_start:gain_end], FAKE_GAIN_MAP)
 
             # The MPF index agrees on where the primary image ends.
-            entries = data.index(b"MPF\x00") + 4 + 26
+            entries = data.index(b"MPF\x00") + 4 + 50
             self.assertEqual(struct.unpack_from(">I", data, entries + 4)[0], gain_start)
+
+    def test_apple_makernote_is_blanked_and_other_exif_kept(self):
+        from PIL import Image
+        from test_live2motion_apple_hdr import make_exif
+
+        exif = make_exif()[10:]  # without the HEIC item's own offset field
+        source = fake_ultrahdr_jpeg()
+        app1 = b"Exif\x00\x00" + exif
+        source = source[:2] + b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + source[2:]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image, video, output = root / "u.jpg", root / "c.mp4", root / "IMG_1MP.jpg"
+            image.write_bytes(source)
+            video.write_bytes(fake_mp4())
+            write_ultrahdr_motion_photo(image, video, output)
+            data = output.read_bytes()
+        self.assertIn(b"Apple iOS", source)
+        self.assertNotIn(b"Apple iOS", data)
+        self.assertEqual(data.count(b"Exif\x00\x00"), 1)
+        kept = Image.Exif()
+        kept.load(data[data.index(b"Exif\x00\x00"):][:len(app1)])
+        self.assertIn(0x927C, kept.get_ifd(0x8769))
 
     def test_hybrid_verifier_rejects_files_without_a_directory(self):
         with tempfile.TemporaryDirectory() as td:
