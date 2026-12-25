@@ -136,16 +136,7 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            **Test build of version 1.5.5. Not the final release.** Combines three unmerged changes for testing: HDR photos that also play motion (PR 5), faster HDR image conversion (PR 7) and a new app window (PR 8). It replaces all earlier delta builds.
-
-            **New**
-            - The app window is new. Drop a folder on it, or choose one, and your Live Photos fill the window. "Keep HDR" is on by default.
-            - HDR photos carry their video as H.264, plus Samsung's motion data, in the format of test photo 16. They keep the iPhone's camera and lens names. Converting the video adds time to each HDR photo.
-            - Photos without HDR leave out the maker name "Apple", which stopped motion in Samsung Gallery.
-
-            **Checked on a phone:** test photo 16, made in this HDR format, worked on a Galaxy S23 Ultra.
-
-            **Not tried yet:** a photo converted from the original HEIC and MOV by this packaged app, a non-HDR photo without the maker name, dragging a folder in from Windows Explorer, and real iPhone HEIC folders in the new window.
+            **Test build. Not a release.**
 
             Download the `Live2Motion-delta` ZIP, extract it to a new folder and run `Live2Motion.exe`. Keep your original photos and convert into a new, empty folder. Windows SmartScreen may warn because the exe is not signed. Third-party licence texts and notices are inside the ZIP.
 

@@ -131,7 +131,7 @@ Edited or renamed exports are paired by their actual filename stem. Files withou
 - Failed and unmatched source files remain in the source folder.
 - Existing output/archive files are not silently overwritten; conflicting names receive a numeric suffix.
 - Test a small batch before converting a large library.
-- Google Photos Motion Photo 1.0 SDR output is the primary compatibility target. Samsung SEF and Ultra HDR output still need separate real-device validation.
+- Google Photos is the primary compatibility target. HDR photos have been checked only on a Galaxy S23 Ultra, so try a few on your phone before converting a large library.
 - Gallery compatibility can vary by Android device and app version; verify a few results on your phone first.
 - This project is not affiliated with Apple, Google, or Samsung.
 

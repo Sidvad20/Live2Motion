@@ -11,6 +11,7 @@ from unittest import mock
 
 import live2motion as l2m
 import live2motion_workflow as workflow
+from live2motion_gui import APP_VERSION
 
 
 def simple_sdr_jpeg():
@@ -622,7 +623,7 @@ class WorkflowTests(unittest.TestCase):
             record = workflow.record("pair", status="planned", message="Ready")
             workflow.write_reports(out, Path(td) / "source", [record])
             manifest = json.loads((out / "conversion_manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["app_version"], "1.5.3-beta")
+            self.assertEqual("v" + manifest["app_version"], APP_VERSION)
             self.assertTrue((out / "conversion_report.csv").is_file())
 
 

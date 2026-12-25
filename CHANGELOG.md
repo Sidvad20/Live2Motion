@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.5.5
+
+HDR photos now play motion too, the app has a new window, and Windows gets an installer.
 
 ### Fixed
 - The Convert button is always visible. At the default window size it was cut off below the bottom edge, along with the options.
@@ -11,6 +13,7 @@
 - HDR photos are now written in the form of a test photo that played both HDR and motion in Google Photos on a Galaxy S23 Ultra; before, they showed as stills there. Their video is H.264, at most 1080 pixels on the short side, instead of the iPhone's HEVC. Photos saved without HDR keep the original video. HDR photos made by earlier versions are converted again on re-run, next to the old files.
 - HDR photos also carry Samsung's motion data, so they play in Samsung Gallery on the same phone, and keep the iPhone's camera and lens names. Photos saved without HDR leave out the maker name "Apple", which stopped motion in Samsung Gallery, unless Samsung Gallery compatibility is on. Apple's private MakerNote is removed from both.
 - Ultra HDR Motion Photos declare the gain map's real length, so viewers can find it through the container directory.
+- The conversion report records the app version that wrote it. It said 1.5.3-beta in every later version.
 - Names given to avoid a clash now end in `MP.jpg`, which gallery apps need to recognise a Motion Photo.
 
 ### Changed
@@ -20,7 +23,7 @@
 - "Keep HDR" is now on by default in the app. It is turned on once when you update. Command-line defaults are unchanged.
 - Results use plain words. "Show problems" shows only the photos that failed, and clicking one says why.
 - An HDR run now reports how many photos kept HDR, and gives the reason for each one saved as SDR. HDR in iPhone JPEG photos is still unsupported, but is now reported.
-- Ultra HDR conversion is about 38% faster per photo on Windows, with byte-identical output. It no longer writes a temporary file of about 100 MB for each 12 MP photo.
+- Building the HDR image is about 38% faster on Windows, with the same picture. Converting the video for HDR photos adds time, so a whole HDR photo can still take longer than in v1.5.4. The app no longer writes a temporary file of about 100 MB for each 12 MP photo.
 - Photos are handed to workers one at a time instead of in twos, so small batches use every worker.
 - Batch reports are rewritten at most every two seconds instead of after every photo, which slowed down batches of thousands.
 - Replace the single-file Windows exe with an installer, `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`. The single-file exe unpacked about 200 MB on every launch before its window could open; the installed app is unpacked once and opens as fast as the portable ZIP. The licence texts are installed with the app, so the separate `-licenses.zip` is gone.
