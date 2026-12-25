@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- HDR photos whose Live Photo video is also HDR take about 30% less time at 24 MP, measured on a Windows test machine. The video is made smaller before its colours are converted, colours are looked up in a table instead of being calculated for every pixel, and the video and the photo are converted at the same time. The still picture and its HDR data are unchanged. The video keeps the same format and look; its colours differ by less than half a step in 255 on average.
+
 ## v1.5.6-beta
 
 Adds a photo picker, which is in beta: its picks can still be off, and how it chooses may change. Converting works as in v1.5.5.
