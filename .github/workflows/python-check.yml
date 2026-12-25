@@ -18,3 +18,20 @@ jobs:
         run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py
       - name: Run unit tests
         run: python -m unittest discover -s tests -p 'test_*.py' -v
+
+  window:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Take pictures of the app window
+        run: python packaging/capture_gui.py window
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-window
+          path: window/*.png
+          retention-days: 14
