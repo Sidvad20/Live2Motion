@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.5.6-beta
+
+Adds a photo picker, which is in beta: its picks can still be off, and how it chooses may change. Converting works as in v1.5.5.
 
 ### Added
-- "Find best photos" looks through the photos in the window and offers the best ones in two views:
+- "Find best photos" (beta) looks through the photos in the window and offers the best ones in two views:
   - **DP**: a clear, sharp face with open eyes and good light, facing the camera, shown in a circle as an app would show it. Saved square in `DP_Photos`.
   - **Instagram**: any kind of picture, with or without people, judged on how it looks as a whole, its sharpness, light and colour, and whether everyone's eyes are open. Shown in the 3:4 shape of a profile, and saved in `Instagram_Photos` at full size. Only photos taller or wider than Instagram allows are cut. HDR HEIC photos are saved as Ultra HDR.
   - Both show the best first, one from each moment. Untick any you don't want and save the rest as JPEGs, beside the converted photos and without their location. The photos are judged on the PC and never uploaded, and the originals are not changed.
