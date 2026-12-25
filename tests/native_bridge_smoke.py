@@ -89,17 +89,14 @@ def main() -> int:
         package = write_ultrahdr_hybrid_motion_photo(
             ultrahdr_path, video_path, output_path
         )
-        verification = verify_ultrahdr_hybrid_motion_photo(output_path.read_bytes())
-        if verification["item_semantics"] != ["Primary", "GainMap", "MotionPhoto"]:
-            raise RuntimeError("Motion Photo item sequence is invalid")
+        # Raises unless the item order, offsets and Samsung data are right.
+        verify_ultrahdr_hybrid_motion_photo(output_path.read_bytes())
         gain_bytes = _gain_map_length(image_bytes)
         if f'Item:Length="{gain_bytes}"'.encode() not in output_path.read_bytes():
             raise RuntimeError("Motion Photo does not declare the gain map's real length")
-        if not verification["samsung_sef_present"]:
-            raise RuntimeError("Motion Photo has no Samsung motion data")
 
         print(
-            "OK native Ultra HDR encode + Motion Photo 1.0 package; "
+            "OK native Ultra HDR encode + Motion Photo package; "
             f"encoder={encoded['native_stdout']}; output_bytes={package['output_bytes']}"
         )
     return 0
