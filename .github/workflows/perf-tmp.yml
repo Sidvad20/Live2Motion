@@ -1,0 +1,38 @@
+name: Temporary speed measurement
+on:
+  push:
+    branches: ["delta/**"]
+    paths: ["perf_tmp/**"]
+permissions:
+  contents: read
+jobs:
+  bench:
+    strategy:
+      matrix:
+        clip: [sdr, hlg]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.11", cache: pip}
+      - run: python -m pip install -q -r requirements.txt
+      - shell: pwsh
+        run: |
+          $here = (Get-Location).Path
+          cmake -S native/ultrahdr_bridge -B build/ultrahdr -A x64 | Select-Object -Last 1
+          cmake --build build/ultrahdr --config Release --target live2motion_ultrahdr_bridge --parallel 4 | Select-Object -Last 1
+          mkdir ../b/var | Out-Null; Copy-Item *.py ../b/var; Set-Location ../b
+          python $here/perf_tmp/mkvar.py var
+          python -m pip download -q --no-deps --no-binary :all: pillow-heif==1.9.0
+          tar xzf pillow_heif-1.9.0.tar.gz
+          python $here/perf_tmp/mkheic.py pillow_heif-1.9.0/tests/images/heif_other/pug.heic pug.heic | Out-Null
+          $ff = python -c "import imageio_ffmpeg as i;print(i.get_ffmpeg_exe())"
+          New-Item -ItemType Directory bin | Out-Null; Copy-Item $ff bin/ffmpeg.exe; $env:PATH = "$PWD\bin;$env:PATH"
+          if ("${{ matrix.clip }}" -eq "hlg") {
+            & $ff -loglevel error -y -f lavfi -i "testsrc2=s=1920x1440:r=30:d=3,noise=alls=8:allf=t" -f lavfi -i "sine=d=3:r=44100" -vf format=yuv420p10le -c:v libx265 -preset ultrafast -b:v 9M -tag:v hvc1 -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -c:a pcm_s16le hlg.mov
+          } else {
+            & $ff -loglevel error -y -f lavfi -i "testsrc2=s=1920x1440:r=30:d=3,noise=alls=8:allf=t" -f lavfi -i "sine=d=3:r=44100" -c:v libx265 -preset ultrafast -b:v 9M -tag:v hvc1 -x265-params log-level=error -pix_fmt yuv420p -c:a pcm_s16le sdr.mov
+          }
+          python $here/perf_tmp/thr.py var pug.heic "$here/build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe" 16 4 "${{ matrix.clip }}.mov"
+          python $here/perf_tmp/thr.py var pug.heic "$here/build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe" 4 1 "${{ matrix.clip }}.mov"
