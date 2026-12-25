@@ -41,18 +41,30 @@ def looks_complete(path, samsung):
         return False
 
 
-def needs_hdr_upgrade(path, photo, previous):
-    """True when an existing SDR output should be converted again to keep HDR.
+def needs_hdr_upgrade(path, photo, previous, samsung=False):
+    """True when an existing output should be converted again to keep HDR and motion.
 
-    Only when the photo has HDR we can convert, and no earlier run already tried
+    Samsung-mode HDR files from v1.5.4 and earlier lack the directory that
+    Google Photos needs to find the video. SDR files are redone only when the photo has HDR we can convert, and no earlier run already tried
     for this output: a second attempt would fail the same way and pile up copies.
     """
     from live2motion_hdr import probe_image
-    from live2motion_motion_photo import has_ultrahdr_image
+    from live2motion_motion_photo import has_ultrahdr_image, verify_ultrahdr_hybrid_motion_photo
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if has_ultrahdr_image(data):
+        if samsung:
+            try:
+                verify_ultrahdr_hybrid_motion_photo(data)
+            except ValueError:
+                return True
+        return False
     if previous.get("hdr_requested") and previous.get("output") == str(path):
         return False
     try:
-        return not has_ultrahdr_image(path.read_bytes()) and probe_image(photo).hdr_validated
+        return probe_image(photo).hdr_validated
     except OSError:
         return False
 
@@ -263,7 +275,7 @@ def main():
     reserved, prepared = set(), []
     for photo, mov, target, h264, use_samsung, preserve_hdr in jobs:
         last = earlier.get((str(photo), str(mov)), {})
-        stale = (lambda path: needs_hdr_upgrade(path, photo, last)) if preserve_hdr else (lambda _path: False)
+        stale = (lambda path: needs_hdr_upgrade(path, photo, last, use_samsung)) if preserve_hdr else (lambda _path: False)
         target = non_conflicting_output(target, reserved, use_samsung, stale)
         reserved.add(str(target).casefold())
         prepared.append((photo, mov, target, h264, use_samsung, preserve_hdr))

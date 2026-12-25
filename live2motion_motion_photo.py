@@ -23,6 +23,8 @@ NS_CONTAINER = "http://ns.google.com/photos/1.0/container/"
 NS_ITEM = "http://ns.google.com/photos/1.0/container/item/"
 NS_HDRGM = "http://ns.adobe.com/hdr-gain-map/1.0/"
 MAX_XMP_APP1 = 65533
+# Precedes the MP4 inside Samsung's MotionPhoto_Data record.
+SEF_RECORD_HEADER = struct.pack("<HHI", 0, 0x0A30, 16) + b"MotionPhoto_Data"
 
 ET.register_namespace("x", NS_X)
 ET.register_namespace("rdf", NS_RDF)
@@ -156,6 +158,53 @@ def _gain_map_length(ultrahdr_jpeg: bytes) -> int:
     return length
 
 
+def _update_mpf_primary_size(jpeg: bytes) -> bytes:
+    """Correct the MPF size of the primary image after its XMP has changed.
+
+    The gain-map offset needs no change: it counts from the MPF header, and the
+    encoder writes the XMP before that.
+    """
+    segments, _tail = _jpeg_segments(jpeg)
+    pos = 2
+    for marker, full, payload in segments:
+        if marker == 0xE2 and payload.startswith(b"MPF\x00"):
+            base = pos + len(full) - len(payload) + 4
+            order = "<" if jpeg[base:base + 2] == b"II" else ">"
+            ifd = base + struct.unpack_from(order + "I", jpeg, base + 4)[0]
+            for index in range(struct.unpack_from(order + "H", jpeg, ifd)[0]):
+                tag, _type, _size, value = struct.unpack_from(
+                    order + "HHII", jpeg, ifd + 2 + index * 12
+                )
+                if tag == 0xB002:
+                    entry = base + value + 4
+                    size = len(jpeg) - _gain_map_length(jpeg)
+                    return jpeg[:entry] + struct.pack(order + "I", size) + jpeg[entry + 4:]
+        pos += len(full)
+    raise ValueError("Ultra HDR JPEG has no MPF index")
+
+
+def _write_directory(
+    root: ET.Element, description: ET.Element, items: list[tuple[str, str, int, int]]
+) -> None:
+    """Replace the container directory with (mime, semantic, length, padding) items."""
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag == _q(NS_CONTAINER, "Directory"):
+                parent.remove(child)
+
+    directory = ET.SubElement(description, _q(NS_CONTAINER, "Directory"))
+    sequence = ET.SubElement(directory, _q(NS_RDF, "Seq"))
+    for mime, semantic, length, padding in items:
+        li = ET.SubElement(sequence, _q(NS_RDF, "li"))
+        li.set(_q(NS_RDF, "parseType"), "Resource")
+        item = ET.SubElement(li, _q(NS_CONTAINER, "Item"))
+        item.set(_q(NS_ITEM, "Mime"), mime)
+        item.set(_q(NS_ITEM, "Semantic"), semantic)
+        item.set(_q(NS_ITEM, "Length"), str(length))
+        if padding:
+            item.set(_q(NS_ITEM, "Padding"), str(padding))
+
+
 def _motion_xmp_packet(
     existing_xmp: bytes | None,
     video_length: int,
@@ -198,26 +247,11 @@ def _motion_xmp_packet(
     ):
         description.attrib.pop(_q(NS_CAMERA, legacy_name), None)
 
-    for parent in root.iter():
-        for child in list(parent):
-            if child.tag == _q(NS_CONTAINER, "Directory"):
-                parent.remove(child)
-
-    directory = ET.SubElement(description, _q(NS_CONTAINER, "Directory"))
-    sequence = ET.SubElement(directory, _q(NS_RDF, "Seq"))
-
-    def add_item(mime: str, semantic: str, length: int) -> None:
-        li = ET.SubElement(sequence, _q(NS_RDF, "li"))
-        li.set(_q(NS_RDF, "parseType"), "Resource")
-        item = ET.SubElement(li, _q(NS_CONTAINER, "Item"))
-        item.set(_q(NS_ITEM, "Mime"), mime)
-        item.set(_q(NS_ITEM, "Semantic"), semantic)
-        item.set(_q(NS_ITEM, "Length"), str(length))
-
-    add_item("image/jpeg", "Primary", 0)
+    items = [("image/jpeg", "Primary", 0, 0)]
     if gain_map_length is not None:
-        add_item("image/jpeg", "GainMap", gain_map_length)
-    add_item("video/mp4", "MotionPhoto", video_length)
+        items.append(("image/jpeg", "GainMap", gain_map_length, 0))
+    items.append(("video/mp4", "MotionPhoto", video_length, 0))
+    _write_directory(root, description, items)
 
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=False)
     return (
@@ -320,7 +354,7 @@ def _merge_motion_xmp(ultrahdr_jpeg: bytes, video_length: int,
             new_segments.append(_make_app1(new_xmp))
         else:
             new_segments.append(full)
-    return b"\xff\xd8" + b"".join(new_segments) + tail
+    return _update_mpf_primary_size(b"\xff\xd8" + b"".join(new_segments) + tail)
 
 
 def _parse_motion_xmp(data: bytes) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -444,13 +478,16 @@ def verify_ultrahdr_motion_photo(data: bytes) -> dict[str, Any]:
 
 
 def _hybrid_motion_xmp_packet(
-    existing_xmp: bytes, video_offset_from_eof: int, presentation_timestamp_us: int
+    existing_xmp: bytes, video_offset_from_eof: int, presentation_timestamp_us: int,
+    *, gain_map_length: int,
 ) -> bytes:
     """Add Google legacy MicroVideo and Samsung MotionPhoto XMP to Ultra HDR XMP.
 
     This is a cross-vendor compatibility profile, not strict Motion Photo 1.0:
-    Samsung's SEF directory follows the MP4, so the Google 1.0 terminal-item
-    Container:Directory cannot truthfully describe this physical layout.
+    Samsung's SEF directory follows the MP4. Google Photos still needs the
+    Container:Directory to find the video in an Ultra HDR file, so the video
+    item runs to the end of the file, and the SEF record header before the MP4
+    is declared as padding.
     """
     if video_offset_from_eof <= 0:
         raise ValueError("Google MicroVideoOffset must be positive")
@@ -484,12 +521,11 @@ def _hybrid_motion_xmp_packet(
     for key, value in camera_values.items():
         description.set(_q(NS_CAMERA, key), value)
 
-    # A Google Motion Photo 1.0 directory would promise the video is terminal.
-    # Here Samsung's SEF footer follows it, so omit that incompatible directory.
-    for parent in root.iter():
-        for child in list(parent):
-            if child.tag == _q(NS_CONTAINER, "Directory"):
-                parent.remove(child)
+    _write_directory(root, description, [
+        ("image/jpeg", "Primary", 0, 0),
+        ("image/jpeg", "GainMap", gain_map_length, len(SEF_RECORD_HEADER)),
+        ("video/mp4", "MotionPhoto", video_offset_from_eof, 0),
+    ])
 
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=False)
     return (
@@ -516,13 +552,14 @@ def _merge_hybrid_motion_xmp(
     if not _has_ultrahdr_evidence(segments, old_xmp):
         raise ValueError("Primary JPEG is missing Ultra HDR gain-map XMP evidence")
     new_xmp = _hybrid_motion_xmp_packet(
-        old_xmp, video_offset_from_eof, presentation_timestamp_us
+        old_xmp, video_offset_from_eof, presentation_timestamp_us,
+        gain_map_length=_gain_map_length(ultrahdr_jpeg),
     )
     new_segments = [
         _make_app1(new_xmp) if index == xmp_index else full
         for index, (_marker, full, _payload) in enumerate(segments)
     ]
-    return b"\xff\xd8" + b"".join(new_segments) + tail
+    return _update_mpf_primary_size(b"\xff\xd8" + b"".join(new_segments) + tail)
 
 
 def _build_samsung_sef_trailer(mp4: bytes) -> tuple[bytes, int]:
@@ -534,8 +571,7 @@ def _build_samsung_sef_trailer(mp4: bytes) -> tuple[bytes, int]:
     """
     if len(mp4) < 16 or mp4[4:8] != b"ftyp":
         raise ValueError("Samsung MotionPhoto_Data payload must be a valid MP4/ISO-BMFF stream")
-    name = b"MotionPhoto_Data"
-    record_header = struct.pack("<HHI", 0, 0x0A30, len(name)) + name
+    record_header = SEF_RECORD_HEADER
     record = record_header + mp4
     directory = (
         b"SEFH"
@@ -575,9 +611,6 @@ def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
     for key, expected in required.items():
         if camera.get(key) != expected:
             raise ValueError(f"Hybrid Camera:{key} metadata is missing or invalid")
-    if any(root.iter(_q(NS_CONTAINER, "Directory"))):
-        raise ValueError("Hybrid legacy profile must not contain a false terminal-video Container directory")
-
     try:
         video_offset = int(camera["MicroVideoOffset"])
     except (KeyError, ValueError) as exc:
@@ -609,8 +642,7 @@ def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
     if record_start < 2 or record_start + record_size != directory_start:
         raise ValueError("Samsung SEF MotionPhoto_Data record bounds are invalid")
     record = data[record_start:directory_start]
-    name = b"MotionPhoto_Data"
-    record_header = struct.pack("<HHI", 0, 0x0A30, len(name)) + name
+    record_header = SEF_RECORD_HEADER
     if not record.startswith(record_header) or len(record) != record_size:
         raise ValueError("Samsung MotionPhoto_Data record is malformed")
     mp4_start = record_start + len(record_header)
@@ -624,6 +656,20 @@ def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
     expected_offset = mp4_length + directory_length + 8
     if video_offset != expected_offset:
         raise ValueError("Google MicroVideoOffset does not include the complete Samsung SEF footer")
+
+    _camera, items = _parse_motion_xmp(data)
+    if [item.get("Semantic") for item in items] != ["Primary", "GainMap", "MotionPhoto"]:
+        raise ValueError("Hybrid container directory must list Primary, GainMap, MotionPhoto")
+    if items[2].get("Length") != str(video_offset):
+        raise ValueError("Hybrid MotionPhoto item does not locate the embedded MP4")
+    try:
+        gainmap_start = record_start - int(items[1]["Length"])
+    except (KeyError, ValueError) as exc:
+        raise ValueError("Hybrid GainMap item length is invalid") from exc
+    if (not 0 < gainmap_start < record_start
+            or data[gainmap_start:gainmap_start + 2] != b"\xff\xd8"
+            or items[1].get("Padding") != str(len(record_header))):
+        raise ValueError("Hybrid GainMap item does not locate the gain-map JPEG")
     return {
         "valid": True,
         "profile": "hybrid_google_legacy_samsung_sef_ultrahdr",
