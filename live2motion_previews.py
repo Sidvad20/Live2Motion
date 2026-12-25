@@ -1,4 +1,5 @@
 """Pictures and short clips for the app window, loaded off the UI thread."""
+import struct
 import subprocess
 import threading
 from pathlib import Path
@@ -28,6 +29,42 @@ def load_still(path, box, fill):
     return ImageOps.contain(image, box, Image.Resampling.LANCZOS)
 
 
+def photo_shape(path):
+    """Width over height of the upright photo, from the start of the file; 3/4 if it can't be told."""
+    try:
+        with open(path, "rb") as stream:
+            start = stream.read(65536)
+            if start[4:8] == b"ftyp":       # HEIC: the largest picture in it, and how far it is turned
+                sizes = [struct.unpack(">II", start[at + 8:at + 16]) for at in _finds(start, b"ispe") if at + 16 <= len(start)]
+                width, height = max(sizes, key=lambda s: s[0] * s[1])
+                turns = [start[at + 4] & 3 for at in _finds(start, b"irot") if at + 4 < len(start)]
+                turned = bool(turns) and turns[0] % 2 == 1
+            else:
+                from PIL import Image
+                stream.seek(0)
+                with Image.open(stream) as image:
+                    width, height = image.size
+                    turned = image.getexif().get(0x0112, 1) > 4
+        return min(2.2, max(.45, height / width if turned else width / height))
+    except (OSError, ValueError, ZeroDivisionError, SyntaxError):
+        return 3 / 4
+
+
+def _finds(data, name):
+    at = data.find(name)
+    while at >= 0:
+        yield at
+        at = data.find(name, at + 4)
+
+
+def load_crop(path, crop, size):
+    """Part of a photo, as sharp as the screen can show it."""
+    from live2motion_picks import _cut, _open, _within
+    photo, profile, _taken = _open(path)
+    picture = _cut(photo, _within(photo, crop), size)
+    return to_srgb(picture, profile) if profile else picture
+
+
 def to_srgb(image, profile):
     """iPhone photos are Display P3; shown as they are, they look washed out."""
     import io
@@ -39,33 +76,33 @@ def to_srgb(image, profile):
         return image
 
 
-def load_thumb(photo, video, side):
-    """A square thumbnail, by the quickest route.
+def load_thumb(photo, video, box):
+    """A thumbnail that fills box, by the quickest route.
 
     Decoding a 12 MP HEIC takes most of a second; the first frame of its video
     takes a tenth of that, and shows the same moment.
     """
     if Path(photo).suffix.lower() in (".heic", ".heif"):
         from PIL import Image
-        frame = _first_frame(video, side)
+        frame = _first_frame(video, box)
         if frame:
-            return Image.frombytes("RGB", (side, side), frame)
-    return load_still(photo, (side, side), True)
+            return Image.frombytes("RGB", box, frame)
+    return load_still(photo, box, True)
 
 
-def _first_frame(video, side):
+def _first_frame(video, box):
     from live2motion import find_ffmpeg
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         return None
     command = [ffmpeg, "-v", "error", "-threads", "1", "-i", str(video), "-an", "-frames:v", "1",
-               "-vf", _fill(side, side), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+               "-vf", _fill(*box), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     try:
         data = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
                               creationflags=NO_WINDOW).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return data if len(data) == side * side * 3 else None
+    return data if len(data) == box[0] * box[1] * 3 else None
 
 
 def _fill(w, h):

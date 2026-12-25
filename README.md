@@ -138,7 +138,7 @@ You need Python 3.10 or newer. FFmpeg comes with the `imageio-ffmpeg` package. A
 ## Development checks
 
 ```powershell
-python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_window.py live2motion_wall.py live2motion_previews.py
+python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_window.py live2motion_wall.py live2motion_controls.py live2motion_previews.py
 python -m unittest discover -s tests -v
 ```
 

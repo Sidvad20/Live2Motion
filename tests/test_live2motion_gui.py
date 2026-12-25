@@ -68,6 +68,55 @@ class WordingTests(unittest.TestCase):
         self.assertIn("2 photos could not be opened.", gui.describe_picks("post", 0, False, 2)[1])
 
 
+class WallTests(unittest.TestCase):
+    def test_rows_run_from_edge_to_edge(self):
+        from live2motion_wall import hang
+        for count in (3, 7, 24, 100, 1000):
+            shapes = [(3 / 4, 4 / 3, 3 / 4, 16 / 9)[i % 4] for i in range(count)]
+            places = hang(shapes, 1180, 780, 200, 3)
+            self.assertEqual(len(places), count)
+            rows = {}
+            for x, y, w, h in places:
+                rows.setdefault(y, []).append((x, w, h))
+            for row in rows.values():
+                self.assertEqual(row[0][0], 0, count)
+                self.assertEqual(row[-1][0] + row[-1][1], 1180, count)
+                self.assertEqual(len({h for _x, _w, h in row}), 1)
+                for (x, w, _h), (after, _w, _h2) in zip(row, row[1:]):
+                    self.assertEqual(x + w + 3, after)
+
+    def test_photos_keep_close_to_their_own_shape(self):
+        from live2motion_wall import hang
+        for count in range(1, 60):
+            shapes = [(3 / 4, 4 / 3, 3 / 4)[i % 3] for i in range(count)]
+            for width, height in ((820, 560), (1180, 780), (1900, 1000)):
+                for shape, (_x, _y, w, h) in zip(shapes, hang(shapes, width, height, 200, 3)):
+                    self.assertTrue(.62 < w / h / shape < 1.6, (count, width, w / h / shape))
+
+    def test_the_shape_of_a_photo_is_read_upright(self):
+        from PIL import Image
+        from live2motion_previews import photo_shape
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "a.jpg"
+            exif = Image.Exif()
+            Image.new("RGB", (400, 300)).save(path)
+            self.assertAlmostEqual(photo_shape(path), 4 / 3)
+            exif[0x0112] = 6
+            Image.new("RGB", (400, 300)).save(path, exif=exif)
+            self.assertAlmostEqual(photo_shape(path), 3 / 4)
+            heic = Path(temp) / "a.heic"
+            box = lambda kind, data: (len(data) + 8).to_bytes(4, "big") + kind + data
+            size = lambda w, h: box(b"ispe", bytes(4) + w.to_bytes(4, "big") + h.to_bytes(4, "big"))
+            start = box(b"ftyp", b"heic" + bytes(4)) + size(512, 512) + size(4032, 3024) + size(416, 312)
+            heic.write_bytes(start)
+            self.assertAlmostEqual(photo_shape(heic), 4 / 3)
+            heic.write_bytes(start + box(b"irot", b"\x03"))
+            self.assertAlmostEqual(photo_shape(heic), 3 / 4)
+            path.write_bytes(b"not a photo")
+            self.assertEqual(photo_shape(path), 3 / 4)
+            self.assertEqual(photo_shape(Path(temp) / "gone.jpg"), 3 / 4)
+
+
 class WorkerResultTests(unittest.TestCase):
     def run_worker(self, *flags):
         with tempfile.TemporaryDirectory() as temp:

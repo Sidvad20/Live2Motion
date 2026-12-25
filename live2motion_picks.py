@@ -37,6 +37,7 @@ class Verdict:
     bad: list = field(default_factory=list)
     taken: float = None             # seconds, only for comparing photos
     preview: bytes = b""            # how it will look, small, as a JPEG for the window
+    shown: tuple = None             # the part of the photo in the preview
     looks: object = None            # a tiny version, for finding near copies
 
     def words(self):
@@ -266,6 +267,7 @@ def judge(path):
         verdict.taken, verdict.looks = _seconds(taken), looks
         if verdict.crop:
             shown = verdict.crop if kind == DP else _grid_cut(verdict.crop, faces)
+            verdict.shown = shown
             picture = _cut(photo, _within(photo, shown), size)
             packed = io.BytesIO()
             (to_srgb(picture, profile) if profile else picture).save(packed, "JPEG", quality=92)
