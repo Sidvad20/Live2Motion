@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import threading
@@ -20,6 +21,87 @@ SCRIPT = Path(__file__).with_name("live2motion.py")
 SETTINGS = Path.home() / ".live2motion_gui.json"
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
+# Report status -> (what the Activity list calls it, colour tag, filter group)
+STATUS_TEXT = {
+    "planned": ("Ready to convert", "planned", "Ready"),
+    "converted": ("Converted", "complete", "Converted"),
+    "already_converted": ("Already converted", "complete", "Converted"),
+    "converted_with_warning": ("Converted, see details", "warning", "Converted"),
+    "failed": ("Not converted", "issue", "Problems"),
+    "archive_failed": ("Converted, original not moved", "issue", "Problems"),
+    "archive_warning": ("Converted, original not removed", "issue", "Problems"),
+    "unmatched": ("Skipped", "unmatched", "Skipped"),
+}
+
+
+def upgrade_settings(s):
+    """Bring settings saved by an older version up to date, in place."""
+    if int(s.get("settings_version", 0) or 0) < 2:
+        # Keep the safer file-handling default from v1.5.0.
+        s["archive_originals"] = False
+        s["settings_version"] = 2
+    if int(s.get("settings_version", 0) or 0) < 3:
+        s["samsung"] = True
+        s["preserve_hdr"] = True
+        s["settings_version"] = 3
+    if int(s.get("settings_version", 0) or 0) < 4:
+        # Google Photos Motion Photo playback is now the primary output.
+        s["samsung"] = False
+        s["preserve_hdr"] = False
+        s["settings_version"] = 4
+    if int(s.get("settings_version", 0) or 0) < 5:
+        # HDR falls back to a normal photo when it can't be kept, so it is on
+        # for everyone. Samsung mode moved to More options and starts off.
+        s["samsung"] = False
+        s["preserve_hdr"] = True
+        s["settings_version"] = 5
+
+
+def count_of(number, noun):
+    return f"{number:,} {noun}" + ("" if number == 1 else "s")
+
+
+def describe_folder(pairs, photos_only, videos_only):
+    """Say what a chosen folder holds, before anything is converted."""
+    if not pairs:
+        return ("No Live Photos found here. Each photo needs its .MOV video "
+                "in the same folder, with the same name.")
+    text = count_of(pairs, "Live Photo") + " found."
+    skipped = photos_only + videos_only
+    if skipped:
+        text += f" {count_of(skipped, 'other file')} will be skipped (no matching photo or video)."
+    return text
+
+
+def describe_result(summary):
+    """Turn the worker's one-line summary into sentences for the finished message."""
+    def number(pattern):
+        found = re.search(r"(\d+) " + pattern, summary)
+        return int(found.group(1)) if found else 0
+
+    if summary.startswith("No matching"):
+        return describe_folder(0, 0, 0)
+    already, unmatched = number("already complete"), number("unmatched")
+    lines = []
+    if summary.startswith("Dry run:"):
+        lines.append(f"{count_of(number('ready to convert'), 'photo')} ready to convert.")
+    else:
+        lines.append(f"{count_of(number('converted'), 'photo')} converted.")
+        if number("kept"):
+            lines.append(f"HDR kept in {number('kept'):,}.")
+        if number("saved as SDR"):
+            lines.append(f"HDR could not be kept in {number('saved as SDR'):,}. The Activity list says why.")
+        if number("failed"):
+            lines.append(f"{number('failed'):,} could not be converted. Convert again to retry.")
+        if number("archive warnings"):
+            lines.append(f"{count_of(number('archive warnings'), 'original')} could not be moved cleanly. "
+                         "The Activity list has the details.")
+    if already:
+        lines.append(f"{already:,} already converted earlier.")
+    if unmatched:
+        lines.append(f"{count_of(unmatched, 'file')} skipped (no matching photo or video).")
+    return "\n".join(lines)
+
 
 class App(tk.Tk):
     def __init__(self):
@@ -30,27 +112,14 @@ class App(tk.Tk):
         self.configure(bg="#000000")
         self.palette = {"bg": "#000000", "card": "#111111", "white": "#1A1A1A", "ink": "#F4F0E8", "muted": "#A9A29A", "accent": "#C5A46D", "mint": "#E8D7B5", "line": "#35302A", "soft": "#222222", "warning": "#D9A85F"}
         s = self._load()
-        if int(s.get("settings_version", 0) or 0) < 2:
-            # Keep the safer file-handling default from v1.5.0.
-            s["archive_originals"] = False
-            s["settings_version"] = 2
-        if int(s.get("settings_version", 0) or 0) < 3:
-            s["samsung"] = True
-            s["preserve_hdr"] = True
-            s["settings_version"] = 3
-        if int(s.get("settings_version", 0) or 0) < 4:
-            # Google Photos Motion Photo playback is now the primary output.
-            s["samsung"] = False
-            s["preserve_hdr"] = False
-            s["settings_version"] = 4
+        upgrade_settings(s)
         self.input_path = tk.StringVar(value=s.get("input", ""))
         self.output_path = tk.StringVar(value=s.get("output", str(Path.home() / "motion_photos")))
         self.h264 = tk.BooleanVar(value=s.get("h264", False))
         self.samsung = tk.BooleanVar(value=s.get("samsung", False))
-        self.preserve_hdr = tk.BooleanVar(value=s.get("preserve_hdr", False))
+        self.preserve_hdr = tk.BooleanVar(value=s.get("preserve_hdr", True))
         self.keep_structure = tk.BooleanVar(value=s.get("keep_structure", True))
         self.archive_originals = tk.BooleanVar(value=s.get("archive_originals", False))
-        self.dry_run = tk.BooleanVar(value=s.get("dry_run", False))
         self.workers = tk.StringVar(value=str(s.get("workers", min(8, os.cpu_count() or 4))))
         self.proc = None
         self.cancelled = False
@@ -63,8 +132,13 @@ class App(tk.Tk):
         self.log_lines = []
         self.current_page = "Convert"
         self.current_run_dry_run = False
+        self.folder_check = 0
+        self.folder_check_timer = None
         self._refresh_report()
         self._build()
+        for variable in (self.input_path, self.output_path):
+            variable.trace_add("write", lambda *_: self._check_folder_soon())
+        self._check_folder_soon()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(250, self._apply_native_titlebar_theme)
 
@@ -78,11 +152,11 @@ class App(tk.Tk):
     def _save(self):
         try:
             SETTINGS.write_text(json.dumps({
-                "settings_version": 4,
+                "settings_version": 5,
                 "input": self.input_path.get(), "output": self.output_path.get(),
                 "h264": self.h264.get(), "samsung": self.samsung.get(), "preserve_hdr": self.preserve_hdr.get(),
                 "keep_structure": self.keep_structure.get(),
-                "archive_originals": self.archive_originals.get(), "dry_run": self.dry_run.get(),
+                "archive_originals": self.archive_originals.get(),
                 "workers": self.workers.get(), "history": self.history[-30:],
             }), encoding="utf-8")
         except Exception:
@@ -115,7 +189,7 @@ class App(tk.Tk):
         self.nav_buttons = {}
         for key, label in (("Convert", "Convert"), ("Queue", "Activity")):
             button = tk.Button(
-                sidebar, text=label, anchor="w",
+                sidebar, text=label, anchor="w", highlightthickness=0,
                 command=lambda p=key: self.show_page(p),
                 bg=c["card"], fg=c["muted"],
                 activebackground=c["soft"], activeforeground=c["ink"],
@@ -189,6 +263,20 @@ class App(tk.Tk):
             foreground=[("selected", c["ink"])]
         )
 
+        style.configure(
+            "TScrollbar", background=c["line"], troughcolor=c["bg"], bordercolor=c["bg"],
+            lightcolor=c["line"], darkcolor=c["line"], arrowcolor=c["muted"]
+        )
+        style.map("TScrollbar", background=[("disabled", c["card"]), ("active", c["muted"])])
+        style.configure(
+            "TCombobox", background=c["soft"], foreground=c["ink"], arrowcolor=c["ink"],
+            bordercolor=c["line"], lightcolor=c["line"], darkcolor=c["line"]
+        )
+        style.map(
+            "TCombobox", fieldbackground=[("readonly", c["white"])], foreground=[("readonly", c["ink"])],
+            selectbackground=[("readonly", c["white"])], selectforeground=[("readonly", c["ink"])]
+        )
+
         self._page_convert()
         self._page_queue()
 
@@ -220,7 +308,7 @@ class App(tk.Tk):
                  font=("Segoe UI", 23, "bold")).grid(row=0, column=0, sticky="w")
         tk.Label(hero, text="A careful local workflow for iPhone photos and Android Motion Photos.",
                  bg=c["bg"], fg=c["muted"], font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w", pady=(5, 0))
-        self._button(hero, "Scan folder", lambda: self.start(force_dry_run=True)).grid(row=0, column=1, rowspan=2, sticky="e")
+        self._button(hero, "Scan folder", lambda: self.start(check_only=True)).grid(row=0, column=1, rowspan=2, sticky="e")
 
         folders = self._card(page, "01  ·  FOLDERS", "Choose your source and output root")
         self._folder_row(folders, "SOURCE", self.input_path, self.pick_input)
@@ -237,14 +325,14 @@ class App(tk.Tk):
     def _folder_row(self, parent, label, variable, command):
         c = self.palette
         row = tk.Frame(parent, bg=c["card"])
-        row.pack(fill="x", pady=8)
+        row.pack(fill="x", pady=6)
         tk.Label(row, text=label, width=10, anchor="w", bg=c["card"], fg=c["muted"],
                  font=("Segoe UI", 9, "bold")).pack(side="left")
         entry = tk.Entry(row, textvariable=variable, relief="flat", bd=0, bg=c["white"], fg=c["ink"],
                          insertbackground=c["accent"], font=("Segoe UI", 10), highlightthickness=1,
                          highlightbackground=c["line"], highlightcolor=c["accent"])
-        entry.pack(side="left", fill="x", expand=True, ipady=9, padx=(8, 10))
-        self._button(row, "Browse", command, secondary=True).pack(side="right")
+        entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(8, 10))
+        self._button(row, "Choose", command, secondary=True).pack(side="right")
 
     def _render_overview_metrics(self):
         if not hasattr(self, "overview_metrics") or not self.overview_metrics.winfo_exists():
@@ -275,59 +363,157 @@ class App(tk.Tk):
         page = self.pages["Convert"]
         page.pack(fill="both", expand=True)
 
-        tk.Label(
-            page, text="Convert iPhone Live Photos", bg=c["bg"], fg=c["ink"],
-            font=("Segoe UI", 22, "bold")
-        ).pack(anchor="w")
-        tk.Label(
-            page, text="Google Photos first: standard Motion Photo output by default. Samsung SEF and Ultra HDR are optional.",
-            bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9)
-        ).pack(anchor="w", pady=(5, 16))
-
-        folders = self._card(page, "FOLDERS", "Choose your media folders")
-        self._folder_row(folders, "SOURCE", self.input_path, self.pick_input)
-        self._folder_row(folders, "OUTPUT", self.output_path, self.pick_output)
-
-        target = self._card(page, "OUTPUT FORMAT", "Google Photos Motion Photo 1.0 · SDR-first")
-        tk.Label(
-            target,
-            text="One JPEG  ·  Standard Google Container:Directory metadata + terminal MP4\n"
-                 "Samsung SEF and Ultra HDR are off by default; enable them only for separate compatibility tests.",
-            bg=c["card"], fg=c["ink"], font=("Segoe UI", 10),
-            justify="left", anchor="w"
-        ).pack(fill="x")
-        tk.Label(
-            target,
-            text="Original files are kept unless you explicitly enable archiving below.",
-            bg=c["card"], fg=c["muted"], font=("Segoe UI", 8)
-        ).pack(anchor="w", pady=(8, 0))
-
-        options = self._card(page, "OPTIONAL", "Safety and compatibility")
-        for label, variable in (
-            ("Add Samsung Gallery SEF trailer (secondary; may affect Google Photos recognition)", self.samsung),
-            ("Try Ultra HDR preservation (optional; SDR Motion Photo is the default)", self.preserve_hdr),
-            ("Archive originals after verified conversion", self.archive_originals),
-            ("Scan only — do not convert", self.dry_run),
-        ):
-            tk.Checkbutton(
-                options, text=label, variable=variable,
-                bg=c["card"], fg=c["ink"], activebackground=c["card"],
-                activeforeground=c["mint"], selectcolor=c["soft"],
-                font=("Segoe UI", 9), relief="flat", highlightthickness=0
-            ).pack(anchor="w", pady=3)
-
+        # The buttons are placed first so that they stay visible in a short window.
         actions = tk.Frame(page, bg=c["bg"])
-        actions.pack(fill="x", pady=(9, 0))
-        self.run_btn = self._button(actions, "Start conversion", self.start)
+        actions.pack(side="bottom", fill="x", pady=(12, 0))
+        self.run_btn = self._button(actions, "Convert", self.start)
         self.run_btn.pack(side="left")
         self.cancel_btn = self._button(
             actions, "Cancel", self.cancel, secondary=True, state="disabled"
         )
         self.cancel_btn.pack(side="left", padx=8)
         self._button(
-            actions, "Open output", self.open_output, secondary=True
+            actions, "Open converted photos", self.open_output, secondary=True
         ).pack(side="right")
 
+        body, self.convert_canvas = self._scroll_area(page)
+        tk.Label(
+            body, text="Convert iPhone Live Photos", bg=c["bg"], fg=c["ink"],
+            font=("Segoe UI", 20, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            body, text="Each photo and its video become one moving photo for Android. Your originals are kept.",
+            bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9)
+        ).pack(anchor="w", pady=(4, 6))
+
+        folders = self._card(body, "STEP 1", "Choose your iPhone photos folder")
+        self._folder_row(folders, "PHOTOS", self.input_path, self.pick_input)
+        self.folder_note = tk.Label(
+            folders, text="", bg=c["card"], fg=c["muted"], font=("Segoe UI", 9),
+            anchor="w", justify="left", wraplength=640
+        )
+        self.folder_note.pack(fill="x", padx=(88, 0))
+        self._folder_row(folders, "SAVE TO", self.output_path, self.pick_output)
+
+        options = self._card(body, "STEP 2", "Check the settings, then convert")
+        self._option(options, "Keep HDR", self.preserve_hdr,
+                     "Keeps the extra brightness of iPhone HDR photos. Photos without HDR convert as usual.")
+        self.more_btn = tk.Button(
+            options, command=self._toggle_more, bg=c["card"], fg=c["accent"],
+            activebackground=c["card"], activeforeground=c["mint"], relief="flat", bd=0,
+            highlightthickness=0, padx=0, cursor="hand2", font=("Segoe UI", 9, "bold")
+        )
+        self.more_btn.pack(anchor="w", pady=(8, 0))
+        self.more = tk.Frame(options, bg=c["card"])
+        self._option(self.more, "Samsung Gallery mode", self.samsung,
+                     "Only for photos you view in Samsung Gallery. Google Photos may not play the motion.")
+        self._option(self.more, "Move originals after converting", self.archive_originals,
+                     "Moves each converted photo and video into an Original_Pairs folder next to the results.")
+        self.check_btn = self._button(
+            self.more, "Check folder without converting", lambda: self.start(check_only=True), secondary=True
+        )
+        self.check_btn.pack(anchor="w", pady=(10, 0))
+        # A setting that changes the result should not be on and out of sight.
+        self.more_open = self.samsung.get() or self.archive_originals.get()
+        self._show_more()
+
+    def _option(self, parent, label, variable, note):
+        c = self.palette
+        tk.Checkbutton(
+            parent, text=label, variable=variable, command=self._save,
+            bg=c["card"], fg=c["ink"], activebackground=c["card"],
+            activeforeground=c["mint"], selectcolor=c["soft"],
+            font=("Segoe UI", 10, "bold"), relief="flat", bd=0, highlightthickness=0
+        ).pack(anchor="w", pady=(4, 0))
+        tk.Label(
+            parent, text=note, bg=c["card"], fg=c["muted"], font=("Segoe UI", 9),
+            anchor="w", justify="left", wraplength=700
+        ).pack(anchor="w", padx=(24, 0))
+
+    def _toggle_more(self):
+        self.more_open = not self.more_open
+        self._show_more()
+        if self.more_open:
+            self.update_idletasks()
+            self.convert_canvas.yview_moveto(1)     # bring the opened options into view
+
+    def _show_more(self):
+        self.more_btn.configure(text="▾  More options" if self.more_open else "▸  More options")
+        if self.more_open:
+            self.more.pack(fill="x", pady=(4, 0))
+        else:
+            self.more.pack_forget()
+
+    def _scroll_area(self, parent):
+        """A frame that scrolls only when the window is too short for its content."""
+        c = self.palette
+        canvas = tk.Canvas(parent, bg=c["bg"], highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        body = tk.Frame(canvas, bg=c["bg"])
+        window = canvas.create_window(0, 0, anchor="nw", window=body)
+
+        def fits():
+            return body.winfo_reqheight() <= canvas.winfo_height()
+
+        def refresh(_event=None):
+            canvas.itemconfigure(window, width=canvas.winfo_width())
+            canvas.configure(scrollregion=(0, 0, 0, max(body.winfo_reqheight(), canvas.winfo_height())))
+            if fits():
+                canvas.yview_moveto(0)
+                bar.pack_forget()
+            elif not bar.winfo_ismapped():
+                bar.pack(side="right", fill="y", before=canvas)
+
+        def wheel(event):
+            if self.current_page == "Convert" and not fits():
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        body.bind("<Configure>", refresh)
+        canvas.bind("<Configure>", refresh)
+        self.bind("<MouseWheel>", wheel)
+        return body, canvas
+
+    # ---- live count of what the chosen folder holds
+    def _check_folder_soon(self):
+        if self.folder_check_timer:
+            self.after_cancel(self.folder_check_timer)
+        self.folder_check_timer = self.after(400, self._check_folder)
+
+    def _check_folder(self):
+        self.folder_check_timer = None
+        self.folder_check += 1
+        check = self.folder_check
+        typed = self.input_path.get().strip()
+        if not typed or not Path(typed).is_dir():
+            self._show_folder("This folder can't be found." if typed else "", 0, ok=not typed)
+            return
+        self._show_folder("Looking for Live Photos...", 0)
+        out = self.output_path.get().strip() or typed
+
+        def look():
+            try:
+                from live2motion import scan
+                pairs, photos, videos = scan(Path(typed), Path(out))
+                result = (describe_folder(len(pairs), len(photos), len(videos)), len(pairs), bool(pairs))
+            except OSError as exc:
+                result = (f"This folder can't be read: {exc}", 0, False)
+
+            def show():
+                if check == self.folder_check:      # ignore a folder that was since changed
+                    self._show_folder(*result)
+            try:
+                self.after(0, show)
+            except (RuntimeError, tk.TclError):     # the window was closed meanwhile
+                pass
+
+        threading.Thread(target=look, daemon=True).start()
+
+    def _show_folder(self, text, pairs, ok=True):
+        self.folder_note.configure(text=text, fg=("#75B895" if pairs else self.palette["muted"]) if ok
+                                   else self.palette["warning"])
+        self.run_btn.configure(text=f"Convert {count_of(pairs, 'photo')}" if pairs else "Convert")
 
     def _page_queue(self):
         c = self.palette
@@ -335,50 +521,69 @@ class App(tk.Tk):
         page.pack(fill="both", expand=True)
         heading = tk.Frame(page, bg=c["bg"])
         heading.pack(fill="x")
-        tk.Label(heading, text="Batch activity", bg=c["bg"], fg=c["ink"], font=("Segoe UI", 22, "bold")).pack(side="left")
-        self.queue_cancel_btn = self._button(heading, "Cancel batch", self.cancel, secondary=True, state="disabled")
-        self.queue_cancel_btn.pack(side="right")
-        progress = self._card(page, "01  ·  PROGRESS", "Current batch")
+        tk.Label(heading, text="Progress and results", bg=c["bg"], fg=c["ink"], font=("Segoe UI", 20, "bold")).pack(side="left")
+        self._button(heading, "Open converted photos", self.open_output, secondary=True).pack(side="right")
+        self.queue_cancel_btn = self._button(heading, "Cancel", self.cancel, secondary=True, state="disabled")
+        self.queue_cancel_btn.pack(side="right", padx=8)
+        progress = tk.Frame(page, bg=c["card"], padx=24, pady=16,
+                            highlightthickness=1, highlightbackground=c["line"])
+        progress.pack(fill="x", pady=(12, 0))
         self.bar = ttk.Progressbar(progress, mode="determinate", maximum=100, style="Glass.Horizontal.TProgressbar")
         self.bar.pack(fill="x", pady=(0, 7))
-        self.status = tk.StringVar(value="Ready · Run a scan or conversion to begin.")
-        tk.Label(progress, textvariable=self.status, bg=c["card"], fg=c["muted"], font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        self.status = tk.StringVar(value="Ready")
+        tk.Label(progress, textvariable=self.status, bg=c["card"], fg=c["ink"], font=("Segoe UI", 10, "bold")).pack(anchor="w")
 
-        results = self._card(page, "02  ·  RESULTS", "Report-backed queue")
+        # Collapsed by default: most people only need the list above it.
+        log_area = tk.Frame(page, bg=c["bg"])
+        log_area.pack(side="bottom", fill="x", pady=(8, 0))
+        self.log_btn = tk.Button(
+            log_area, text="▸  Technical log", command=self._toggle_log, bg=c["bg"], fg=c["accent"],
+            activebackground=c["bg"], activeforeground=c["mint"], relief="flat", bd=0,
+            highlightthickness=0, padx=0, cursor="hand2", font=("Segoe UI", 9, "bold")
+        )
+        self.log_btn.pack(anchor="w")
+        self.log = tk.Text(log_area, height=7, wrap="word", state="disabled", bg=c["white"], fg=c["ink"],
+                           insertbackground=c["accent"], relief="flat", bd=0, font=("Consolas", 9), padx=10, pady=8)
+
+        results = self._card(page, "RESULTS", "Your photos")
+        results.pack_configure(fill="both", expand=True)
         toolbar = tk.Frame(results, bg=c["card"])
         toolbar.pack(fill="x", pady=(0, 7))
-        tk.Label(toolbar, text="FILTER", bg=c["card"], fg=c["muted"], font=("Segoe UI", 8, "bold")).pack(side="left")
+        tk.Label(toolbar, text="SHOW", bg=c["card"], fg=c["muted"], font=("Segoe UI", 8, "bold")).pack(side="left")
         filter_box = ttk.Combobox(toolbar, textvariable=self.queue_filter, state="readonly", width=13,
-                                  values=("All", "Ready", "Complete", "Issues", "Unmatched"))
+                                  values=("All", "Ready", "Converted", "Problems", "Skipped"))
         filter_box.pack(side="left", padx=8)
         filter_box.bind("<<ComboboxSelected>>", lambda _e: self._populate_queue())
+        self.queue_detail = tk.Label(results, text="", bg=c["card"], fg=c["muted"], font=("Segoe UI", 8),
+                                     anchor="w", justify="left", wraplength=760)
+        self.queue_detail.pack(side="bottom", fill="x", pady=(8, 0))
         table_frame = tk.Frame(results, bg=c["card"])
         table_frame.pack(fill="both", expand=True)
-        cols = ("type", "pair", "status", "message", "output")
-        self.queue_table = ttk.Treeview(table_frame, columns=cols, show="headings", style="L2M.Treeview", height=6)
-        for key, title, width in (("type","TYPE",90),("pair","PHOTO + VIDEO",230),("status","STATUS",130),("message","DETAILS",300),("output","OUTPUT",160)):
-            self.queue_table.heading(key, text=title)
+        cols = ("photo", "status", "message")
+        self.queue_table = ttk.Treeview(table_frame, columns=cols, show="headings", style="L2M.Treeview", height=4)
+        for key, title, width in (("photo", "PHOTO", 190), ("status", "RESULT", 190), ("message", "DETAILS", 400)):
+            self.queue_table.heading(key, text=title, anchor="w")
             self.queue_table.column(key, width=width, minwidth=65, anchor="w")
         scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.queue_table.yview)
         self.queue_table.configure(yscrollcommand=scroll.set)
-        self.queue_table.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        self.queue_table.pack(side="left", fill="both", expand=True)
         self.queue_table.tag_configure("complete", foreground="#75B895")
         self.queue_table.tag_configure("issue", foreground="#D97878")
-        self.queue_table.tag_configure("unmatched", foreground="#D9A85F")
+        self.queue_table.tag_configure("unmatched", foreground="#A9A29A")
         self.queue_table.tag_configure("planned", foreground="#8EA9C2")
         self.queue_table.tag_configure("warning", foreground="#D9A85F")
         self.queue_table.bind("<<TreeviewSelect>>", self._queue_selection)
-        self.queue_detail = tk.Label(results, text="Run a scan to load the saved conversion report.",
-                                     bg=c["card"], fg=c["muted"], font=("Segoe UI", 8), anchor="w", justify="left", wraplength=900)
-        self.queue_detail.pack(fill="x", pady=(8, 0))
-
-        log_card = self._card(page, "03  ·  ACTIVITY", "Worker output")
-        self.log = tk.Text(log_card, height=6, wrap="word", state="disabled", bg=c["white"], fg=c["ink"],
-                           insertbackground=c["accent"], relief="flat", bd=0, font=("Consolas", 9), padx=10, pady=8)
-        self.log.pack(fill="both", expand=True)
         self._refresh_report()
         self._populate_queue()
+
+    def _toggle_log(self):
+        if self.log.winfo_manager():
+            self.log.pack_forget()
+            self.log_btn.configure(text="▸  Technical log")
+        else:
+            self.log.pack(fill="x", pady=(6, 0))
+            self.log_btn.configure(text="▾  Technical log")
 
     def _page_history(self):
         c = self.palette
@@ -518,22 +723,20 @@ class App(tk.Tk):
         self.queue_rows={}
         flt=self.queue_filter.get()
         for i,r in enumerate(self.report_records):
-            status=r.get("status","unknown")
-            kind=r.get("type","")
-            unmatched=kind in ("unmatched_photo","unmatched_video")
-            if flt=="Ready" and status!="planned": continue
-            if flt=="Complete" and status not in ("converted","converted_with_warning","already_converted"): continue
-            if flt=="Issues" and status not in ("failed","archive_failed","archive_warning","converted_with_warning"): continue
-            if flt=="Unmatched" and not unmatched: continue
-            photo=r.get("photo",""); video=r.get("video",""); output=r.get("output","")
-            name=Path(photo).name if photo else Path(video).name if video else "—"
-            if kind=="pair" and video: name += " + " + Path(video).name
-            tag="unmatched" if unmatched else "warning" if status=="converted_with_warning" else "complete" if status in ("converted","already_converted") else "issue" if status in ("failed","archive_failed","archive_warning") else "planned"
+            status=r.get("status","")
+            label,tag,group=STATUS_TEXT.get(status,(status,"planned",""))
+            if flt not in ("All",group): continue
+            photo=r.get("photo",""); video=r.get("video","")
+            if r.get("type")=="unmatched_photo": details="No matching .MOV video"
+            elif r.get("type")=="unmatched_video": details="No matching photo"
+            elif status in ("converted","already_converted"): details="HDR kept" if r.get("image_mode")=="ULTRA_HDR" else ""
+            elif status=="converted_with_warning": details=" ".join(x for x in (r.get("hdr_warning"),r.get("video_warning")) if x)
+            elif status=="planned": details=""
+            else: details=r.get("message","")
             iid=str(i)
-            self.queue_table.insert("","end",iid=iid,values=(kind.replace("unmatched_","unmatched "),name,status,r.get("message","—"),Path(output).name if output else "—"),tags=(tag,))
+            self.queue_table.insert("","end",iid=iid,values=(Path(photo or video).name,label,details),tags=(tag,))
             self.queue_rows[iid]=r
-        if self.queue_detail and self.queue_detail.winfo_exists():
-            self.queue_detail.configure(text="Report rows: " + str(len(self.report_records)) + " · Select a row for full paths and details.")
+        self.queue_detail.configure(text="Select a photo to see its full details." if self.report_records else "Nothing converted yet.")
 
     def _queue_selection(self,_event=None):
         selected=self.queue_table.selection() if self.queue_table else ()
@@ -560,13 +763,13 @@ class App(tk.Tk):
 
     def _card(self, parent, eyebrow, title):
         c = self.palette
-        card = tk.Frame(parent, bg=c["card"], padx=24, pady=22,
+        card = tk.Frame(parent, bg=c["card"], padx=24, pady=16,
                         highlightthickness=1, highlightbackground=c["line"])
-        card.pack(fill="x", pady=12)
+        card.pack(fill="x", pady=(12, 0))
         tk.Label(card, text=eyebrow, bg=c["card"], fg=c["accent"],
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
         tk.Label(card, text=title, bg=c["card"], fg=c["ink"],
-                 font=("Segoe UI", 15, "bold")).pack(anchor="w", pady=(5, 14))
+                 font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(3, 8))
         return card
 
     def _button(self, parent, text, command, secondary=False, state="normal"):
@@ -574,13 +777,13 @@ class App(tk.Tk):
         bg = c["soft"] if secondary else c["accent"]
         fg = c["ink"] if secondary else "#15120D"
         return tk.Button(parent, text=text, command=command, state=state,
-                         bg=bg, fg=fg, activebackground=c["mint"], activeforeground=c["ink"],
-                         disabledforeground="#9BA8AE", relief="flat", bd=0,
-                         padx=22, pady=13, cursor="hand2", font=("Segoe UI", 9, "bold"))
+                         bg=bg, fg=fg, activebackground=c["mint"], activeforeground="#15120D",
+                         disabledforeground="#9BA8AE", relief="flat", bd=0, highlightthickness=0,
+                         padx=20, pady=9, cursor="hand2", font=("Segoe UI", 9, "bold"))
 
     # ---- helpers
     def pick_input(self):
-        p = filedialog.askdirectory(title="Select Live Photo folder")
+        p = filedialog.askdirectory(title="Choose your iPhone photos folder")
         if p:
             self.input_path.set(p)
             self.output_path.set(str(Path(p).parent / (Path(p).name + "_MotionPhotos")))
@@ -589,7 +792,7 @@ class App(tk.Tk):
             self._render_overview_metrics()
 
     def pick_output(self):
-        p = filedialog.askdirectory(title="Select output folder")
+        p = filedialog.askdirectory(title="Choose where to save the converted photos")
         if p:
             self.output_path.set(p)
             self._save()
@@ -608,6 +811,8 @@ class App(tk.Tk):
     def set_running(self, running):
         if getattr(self, "run_btn", None):
             self.run_btn.configure(state="disabled" if running else "normal")
+        if getattr(self, "check_btn", None):
+            self.check_btn.configure(state="disabled" if running else "normal")
         if getattr(self, "cancel_btn", None):
             self.cancel_btn.configure(state="normal" if running else "disabled")
         if getattr(self, "queue_cancel_btn", None):
@@ -617,16 +822,16 @@ class App(tk.Tk):
 
     def set_progress(self, done, total):
         self.bar.configure(value=100.0 * done / max(total, 1))
-        self.status.set(f"{done} of {total} processed")
+        self.status.set(f"{done:,} of {total:,} photos")
 
     # ---- run / cancel
-    def start(self, force_dry_run=None):
-        run_dry = self.dry_run.get() if force_dry_run is None else bool(force_dry_run)
+    def start(self, check_only=False):
+        run_dry = check_only
         self.current_run_dry_run = run_dry
         folder = Path(self.input_path.get())
         out = Path(self.output_path.get())
         if not folder.is_dir():
-            messagebox.showerror("Input required", "Please choose a valid input folder.")
+            messagebox.showerror("Choose a folder", "Choose the folder that holds your iPhone photos first.")
             return
         if not self.output_path.get().strip() or out.resolve() == folder.resolve():
             out = folder.parent / (folder.name + "_MotionPhotos")
@@ -668,7 +873,7 @@ class App(tk.Tk):
         self.cancelled = False
         self.bar.configure(value=0)
         self.show_page("Queue")
-        self.status.set("Scanning..." if run_dry else "Starting...")
+        self.status.set("Checking..." if run_dry else "Starting...")
         self.set_running(True)
         self.write_log("\n$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd) + "\n")
         env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
@@ -686,7 +891,7 @@ class App(tk.Tk):
                     except ValueError:
                         self.after(0, self.write_log, line)
                     return
-                if line.startswith(("Finished:", "Dry run:")):
+                if line.startswith(("Finished:", "Dry run:", "No matching")):
                     summary = line.strip()
                 self.after(0, self.write_log, line)
 
@@ -740,19 +945,21 @@ class App(tk.Tk):
             self.status.set("Cancelled. Run again to resume - finished files are skipped.")
             self.write_log("\nCancelled.\n")
             return
+        result = describe_result(summary) if summary else ""
         if code == 0:
             self.bar.configure(value=100)
-            self.status.set(summary or "Finished.")
-            if self.current_run_dry_run:
-                messagebox.showinfo("Dry run complete", (summary or "Scan complete.") +
-                                    "\n\nNo source files were changed. Review conversion_report.csv in the output folder.")
-            else:
-                messagebox.showinfo("Finished", (summary or "Finished.") +
-                                    "\n\nMotion Photos and Original_Pairs are in separate folders. Failed or unmatched files remain in the source folder.")
-        else:
-            self.status.set("Finished with problems - see the log.")
-            messagebox.showwarning("Finished with problems", (summary or "Some conversions failed.") +
-                                   "\n\nRun again to retry the failed ones. Details are in unpaired.txt in the output folder.")
+        if code != 0 and not summary:
+            self.status.set("Stopped by a problem. Open the technical log for details.")
+            messagebox.showwarning("Not finished", "The conversion stopped before it finished. "
+                                   "Your originals are safe. The technical log on this page has the details.")
+            return
+        self.status.set(result.replace("\n", "  "))
+        if self.current_run_dry_run or summary.startswith("No matching"):
+            messagebox.showinfo("Folder checked", result + "\n\nNothing was converted or moved.")
+        elif messagebox.askyesno("Finished" if code == 0 else "Finished with problems",
+                                 result + "\n\nOpen the converted photos now?",
+                                 icon="info" if code == 0 else "warning"):
+            self.open_output()
 
     def cancel(self):
         p = self.proc
@@ -776,8 +983,10 @@ class App(tk.Tk):
         self.destroy()
 
     def open_output(self):
-        p = Path(self.output_path.get())
-        p.mkdir(parents=True, exist_ok=True)
+        p = Path(self.output_path.get().strip()) / "Motion_Photos"
+        if not self.output_path.get().strip() or not p.is_dir():
+            messagebox.showinfo("Nothing converted yet", "Convert some photos first. They will be saved here:\n\n" + str(p))
+            return
         try:
             if sys.platform == "win32":
                 os.startfile(str(p))

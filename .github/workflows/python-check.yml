@@ -28,7 +28,7 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Take pictures of the app window
+      - name: Check that the buttons fit, and take pictures of the app window
         run: python packaging/capture_gui.py window
       - uses: actions/upload-artifact@v4
         with:
