@@ -12,6 +12,7 @@
 
 ### Changed
 - An HDR run now reports how many photos kept HDR, and gives the reason for each one saved as SDR. HDR in iPhone JPEG photos is still unsupported, but is now reported.
+- Replace the single-file Windows exe with an installer, `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`. The single-file exe unpacked about 200 MB on every launch before its window could open; the installed app is unpacked once and opens as fast as the portable ZIP. The licence texts are installed with the app, so the separate `-licenses.zip` is gone.
 
 ## v1.5.4
 
