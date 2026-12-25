@@ -125,6 +125,11 @@ def run(out, photos, count):
         yield 1500
         grab("7-finished")
         assert app.headline == f"{count - 1} photos converted", app.headline
+        app.geometry(f"{app.px(820)}x{app.px(560)}")
+        yield 700
+        grab("7b-finished-smallest")
+        app.geometry(f"{min(app.px(1180), app.winfo_screenwidth())}x{min(app.px(780), app.winfo_screenheight() - 80)}")
+        yield 700
         app.toggle_problems()
         assert len(app.wall.shown) == 1
         app.wall._open(0)

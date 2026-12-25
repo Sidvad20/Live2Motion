@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.5.7
+
+Stable release of v1.5.7-beta, with the same conversion code. New since v1.5.5:
+
+- A new look for the app: edge to edge, on pure black with champagne gold.
+- HDR photos whose Live Photo video is also HDR take about 30% less time at 24 MP, measured on a Windows test machine.
+- "Find best photos" offers photos for a profile picture (DP) and for Instagram. It is still in beta, and its button now says so: its picks can be off, and how it chooses may change.
+
+The two beta entries below have the details.
+
 ## v1.5.7-beta
 
 A new look for the app, and faster conversion of HDR photos. The photo picker is still in beta.

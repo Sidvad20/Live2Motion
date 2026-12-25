@@ -231,7 +231,7 @@ class App(tk.Tk):
         self.unusual = Note(wall)
         self.problems_btn = Pill(wall, "Show problems", self.toggle_problems, "bare")
         self.second_btn = Pill(wall, "Convert another folder", self.pick_folder, "bare")
-        self.best_btn = Pill(wall, "Find best photos", self.find_best, "bare")
+        self.best_btn = Pill(wall, "Find best photos (beta)", self.find_best, "bare")
         self.main_btn = Pill(wall, "Convert", self.start, "main")
         self.cancel_btn = Pill(wall, "Cancel", self.cancel)
 

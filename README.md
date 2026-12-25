@@ -6,9 +6,9 @@ Moving to Android can turn a Live Photo into a flat picture with a stray video n
 
 **[Download for Windows](https://github.com/Sidvad20/Live2Motion/releases/latest)** · free and open source · runs entirely on your PC
 
-![Live2Motion demo: a folder of Live Photos fills the window, one plays when pointed at, and each photo lights up as it converts](docs/images/demo.webp)
+![Live2Motion demo: a folder of Live Photos fills the window from edge to edge, one plays when pointed at, each photo lights up as it converts, and the best ones are picked for a profile picture and for Instagram](docs/images/demo.webp)
 
-_The real app with made-up photos. The converting part is slowed down so you can see it._
+_The real app with made-up photos. Converting is slowed down so you can see it, and the search for the best photos is sped up._
 
 ## What works where
 
@@ -26,6 +26,8 @@ HDR is kept from **HEIC** photos, the iPhone's "High Efficiency" camera setting.
 1. **Drop in your folder.** Each Live Photo needs its `.HEIC` or `.JPG` and its `.MOV` side by side, with the same name. Point at a photo to see it play.
 2. **Press Convert.** Photos light up as each one is done.
 3. **Copy the results to your phone.** **Open converted photos** takes you to them.
+
+**Find best photos (beta)** picks the ones that would make a good profile picture or Instagram post, and saves the ones you keep as separate copies.
 
 Your originals stay where they are. Nothing is uploaded.
 
