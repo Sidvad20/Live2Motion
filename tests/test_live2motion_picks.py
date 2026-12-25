@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -168,6 +169,15 @@ class FileTests(unittest.TestCase):
                 with Image.open(io.BytesIO(verdict.preview)) as shown:
                     self.assertEqual(shown.size, (600, 600) if kind == DP else (450, 600))
             self.assertEqual(photo.read_bytes(), before)
+
+    def test_numpy_is_kept_from_starting_threads(self):
+        """Several photos are judged at once. With numpy's own threads on top, that took minutes on Windows."""
+        with tempfile.TemporaryDirectory() as temp:
+            photo = Path(temp) / "IMG_1.JPG"
+            demo_photos.scene(1, 0, (90, 120)).save(photo)
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import live2motion_picks; live2motion_picks.judge(sys.argv[2]); "
+                    "loaded = list(sys.modules); sys.exit(loaded.index('live2motion_faces') > loaded.index('numpy'))")
+            self.assertEqual(subprocess.run([sys.executable, "-c", code, str(ROOT), str(photo)]).returncode, 0)
 
     def test_hdr_is_cut_the_same_way_as_the_picture(self):
         with tempfile.TemporaryDirectory() as temp:

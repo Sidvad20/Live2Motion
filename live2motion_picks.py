@@ -243,9 +243,9 @@ def judge_post(photo, faces, beauty):
 # ---- judging files
 def judge(path):
     """Judge one photo file for both uses."""
+    from live2motion_faces import find_faces, rate_beauty       # before numpy, which it keeps from starting threads
     import numpy as np
     from PIL import Image
-    from live2motion_faces import find_faces, rate_beauty
     from live2motion_previews import to_srgb
     photo, profile, taken = _open(path)
     scale = max(1.0, max(photo.size) / LOOK_AT)
