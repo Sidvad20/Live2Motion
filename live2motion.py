@@ -8,7 +8,7 @@ archived into Original_Pairs only after the completed Motion Photo is verified.
 Failed and unmatched source files remain in place.
 """
 import argparse, datetime, io, os, re, shutil, struct, subprocess, sys, tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 PHOTO_EXT = {".heic", ".heif", ".jpg", ".jpeg"}
@@ -113,16 +113,28 @@ def _h264_filter(stream_info: str) -> str:
     missing = [f"{key}=bt709" for key, value in (
         ("colorspace", matrix), ("color_primaries", primaries), ("color_trc", transfer)
     ) if value in ("unknown", "reserved")]
-    steps = ["setparams=" + ":".join(missing)] if missing else []
-    if transfer in ("arib-std-b67", "smpte2084"):
-        steps += ["zscale=t=linear:npl=203:p=709", "format=gbrpf32le", "tonemap=mobius"]
-    # Short side at most 1080 pixels, both sides even.
+    # Short side at most 1080 pixels, both sides even. Dropping frames and pixels
+    # first makes every later step cheaper.
     shrink = "min(1,1080/min(iw,ih))"
-    steps += [
-        f"zscale=w='2*round(iw*{shrink}/2)':h='2*round(ih*{shrink}/2)'"
-        ":p=709:t=709:m=709:r=limited",
-        "format=yuv420p", "fps=30",
-    ]
+    resize = f"zscale=w='2*round(iw*{shrink}/2)':h='2*round(ih*{shrink}/2)'"
+    steps = ["setparams=" + ":".join(missing)] if missing else []
+    steps += ["fps=30", resize]
+    to_sdr = "zscale=t=linear:npl=203:p=709,format=gbrpf32le,tonemap=mobius"
+    if transfer == "arib-std-b67":
+        # Tone mapping every pixel took most of the conversion time. HLG has a
+        # fixed peak, so map a table of 100 steps per colour once and look the
+        # pixels up in it. The table is dated early to cover every frame.
+        source = "bt709" if primaries in ("unknown", "reserved") else primaries
+        table = (
+            "haldclutsrc=level=10,format=rgb48le,format=gbrpf32le,trim=end_frame=1,setpts=PTS-3600/TB,"
+            f"setparams=range=pc:colorspace=gbr:color_primaries={source}:color_trc={transfer},"
+            f"{to_sdr},zscale=p=709:t=709,format=gbrpf32le[table]"
+        )
+        steps += ["format=gbrpf32le[video];" + table + ";[video][table]haldclut=clut=first",
+                  "setparams=color_primaries=bt709:color_trc=bt709"]
+    elif transfer == "smpte2084":
+        steps.append(to_sdr)
+    steps += ["zscale=p=709:t=709:m=709:r=limited", "format=yuv420p"]
     return ",".join(steps)
 
 
@@ -306,16 +318,12 @@ def convert(
                 "the original video stream was preserved instead."
             )
 
-    mp4_bytes = mov_to_mp4(mov, effective_h264)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise FileExistsError(f"Refusing to overwrite existing Motion Photo: {out}")
 
     with tempfile.TemporaryDirectory(prefix=".live2motion-", dir=str(out.parent)) as td:
         scratch = Path(td)
-        mp4_path = scratch / "motion_video.mp4"
-        mp4_path.write_bytes(mp4_bytes)
-
         hdr_succeeded = False
         if (image_probe is not None and image_probe.hdr_candidate and image_probe.hdr_validated
                 and image_probe.kind == "APPLE_HDR_HEIC_GAINMAP_VALIDATED"):
@@ -338,19 +346,23 @@ def convert(
                 if out.exists():
                     raise FileExistsError(f"Refusing to overwrite existing Motion Photo: {out}")
 
-                reconstruction = reconstruct_apple_hdr_linear_rgba16f(
-                    photo, scratch / "reconstruction", keep_in_memory=True
-                )
                 ultrahdr_path = scratch / "primary_ultrahdr.jpg"
-                encode_ultrahdr_from_reconstruction(
-                    reconstruction["base_jpeg"],
-                    reconstruction["hdr_rgba16f"],
-                    reconstruction["metadata_json"],
-                    ultrahdr_path,
-                )
-
                 hdr_mp4_path = scratch / "hdr_motion_video.mp4"
-                mov_to_hdr_photo_mp4(mov, hdr_mp4_path)
+                # ffmpeg is a separate program, so the video can be converted
+                # while this process works on the photo.
+                with ThreadPoolExecutor(max_workers=1) as background:
+                    video = background.submit(mov_to_hdr_photo_mp4, mov, hdr_mp4_path)
+                    reconstruction = reconstruct_apple_hdr_linear_rgba16f(
+                        photo, scratch / "reconstruction", keep_in_memory=True
+                    )
+                    encode_ultrahdr_from_reconstruction(
+                        reconstruction["base_jpeg"],
+                        reconstruction["hdr_rgba16f"],
+                        reconstruction["metadata_json"],
+                        ultrahdr_path,
+                    )
+                    del reconstruction["hdr_rgba16f"]  # 8 bytes per pixel, no longer needed
+                    video.result()
 
                 write_ultrahdr_hybrid_motion_photo(
                     ultrahdr_path, hdr_mp4_path, out, presentation_timestamp_us=0
@@ -372,6 +384,9 @@ def convert(
                 )
 
         if not hdr_succeeded:
+            mp4_bytes = mov_to_mp4(mov, effective_h264)
+            mp4_path = scratch / "motion_video.mp4"
+            mp4_path.write_bytes(mp4_bytes)
             base = to_jpeg_bytes(photo, force_reencode=bool(image_probe and image_probe.hdr_candidate))
             if samsung:
                 # Explicit opt-in compatibility profile for Samsung Gallery.
