@@ -240,6 +240,7 @@ class App(tk.Tk):
                      for kind, text in (("dp", "DP"), ("post", "Instagram"))}
         self.back_btn = Pill(self.gallery, "Back to all photos", self.leave_picks, "bare")
         self.save_btn = Pill(self.gallery, "Save", self.save_picks, "main")
+        self.showing = self.empty       # one of the three at a time
 
         self._build_options()
         self.viewer = Viewer(self, self.loader, scale=scale, describe=self._describe, reveal=self._reveal,
@@ -376,9 +377,9 @@ class App(tk.Tk):
         self.search += 1
         search = self.search
         self.wall.show([])
-        self._say("Looking for Live Photos...", str(source))
         self._progress(0)
         self._set_state("looking")
+        self._say("Looking for Live Photos...", str(source))
 
         def look():
             try:

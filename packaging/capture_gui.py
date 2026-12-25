@@ -5,6 +5,7 @@ Usage: python packaging/capture_gui.py OUTPUT_FOLDER [PHOTO_COUNT]
 Fails if a step does not happen or a button is cut off. Runs with a throwaway
 home folder, so it never touches saved settings.
 """
+import json
 import os
 import sys
 import tempfile
@@ -29,6 +30,7 @@ def main():
                          faces={3: {}, 6: {"eyes_open": False}, 9: {"smile": False, "backdrop": 4}})
         (photos / "IMG_9999.JPG").write_bytes((photos / "IMG_0001.JPG").read_bytes())
         run(out, photos, count)
+        come_back(photos)
 
 
 def run(out, photos, count):
@@ -159,6 +161,38 @@ def run(out, photos, count):
     if errors:
         sys.exit(1)
     check_hdr_post(photos)
+
+
+def come_back(photos):
+    """Open the app the way it opens for someone who has used it before, with what it remembered."""
+    from live2motion_window import SETTINGS, App
+    nothing = photos.parent / "No photos"
+    nothing.mkdir()
+    results = str(photos) + " SDR"      # where the last run left converted photos
+    used = {"settings_version": 5, "output": results, "preserve_hdr": True, "archive_originals": False, "workers": ""}
+    for what, saved, state in (
+            ("a folder", {**used, "input": str(photos)}, "ready"),
+            ("a folder, from v1.5.4", {"settings_version": 4, "samsung": True, "input": str(photos), "output": ""}, "ready"),
+            ("originals are moved", {**used, "input": str(photos), "archive_originals": True}, "ready"),
+            ("a folder without photos", {**used, "input": str(nothing)}, "empty"),
+            ("a folder that is gone", {**used, "input": str(photos.parent / "Gone")}, "empty"),
+            ("no folder", {**used, "input": "", "output": ""}, "empty"),
+            ("a damaged settings file", "{not json", "empty")):
+        SETTINGS.write_text(saved if isinstance(saved, str) else json.dumps(saved), encoding="utf-8")
+        app, errors = App("v0-test"), []
+        app.report_callback_exception = lambda kind, error, trace: errors.append(error) or traceback.print_exception(kind, error, trace)
+        limit = time.monotonic() + 30
+        searching = app.state_name == "looking"
+        while not errors and (app.state_name == "looking" or app.wall.tiles and not any(t.thumb for t in app.wall.tiles)):
+            assert time.monotonic() < limit, f"gave up waiting, with {what} remembered"
+            app.update()
+            time.sleep(.01)
+        app.update()
+        assert not errors, f"failed with {what} remembered"
+        assert app.state_name == state, (what, app.state_name)
+        assert searching == (isinstance(saved, dict) and Path(saved["input"]).is_dir() and bool(saved["input"])), what
+        app.on_close()
+        print(f"opened with {what} remembered: {state}")
 
 
 def check_hdr_post(folder):
