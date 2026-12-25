@@ -34,10 +34,11 @@ def upgrade_settings(s):
         s["archive_originals"] = False
     if version < 5:
         # HDR falls back to a normal photo when it can't be kept, so it is on
-        # for everyone. Samsung mode moved to Options and starts off.
-        s["samsung"] = False
+        # for everyone.
         s["preserve_hdr"] = True
         s["settings_version"] = 5
+    # HDR photos now play in Samsung Gallery without a setting of their own.
+    s.pop("samsung", None)
 
 
 def count_of(number, noun):
@@ -139,7 +140,6 @@ class App(tk.Tk):
         self.input_path = tk.StringVar(value=s.get("input", ""))
         self.output_path = tk.StringVar(value=s.get("output", ""))
         self.preserve_hdr = tk.BooleanVar(value=s.get("preserve_hdr", True))
-        self.samsung = tk.BooleanVar(value=s.get("samsung", False))
         self.archive_originals = tk.BooleanVar(value=s.get("archive_originals", False))
         self.workers = s.get("workers", "")
         self.proc = None
@@ -178,7 +178,7 @@ class App(tk.Tk):
         try:
             SETTINGS.write_text(json.dumps({
                 "settings_version": 5, "input": self.input_path.get(), "output": self.output_path.get(),
-                "samsung": self.samsung.get(), "preserve_hdr": self.preserve_hdr.get(),
+                "preserve_hdr": self.preserve_hdr.get(),
                 "archive_originals": self.archive_originals.get(), "workers": self.workers,
             }), encoding="utf-8")
         except OSError:
@@ -265,8 +265,6 @@ class App(tk.Tk):
         self.save_btn = Button(inside, "Choose folder", self.pick_output, scale=scale)
         self.save_btn.pack(anchor="w", pady=(0, px(22)))
         self.option_switches = [
-            Switch(inside, "Samsung Gallery mode", self.samsung, self._save, scale=scale, wrap=260,
-                   note="Only for photos you view in Samsung Gallery. In Google Photos they may not move."),
             Switch(inside, "Move originals when done", self.archive_originals, self._save, scale=scale, wrap=260,
                    note="Moves each converted photo and its video into Original_Pairs, beside the results."),
         ]
@@ -353,10 +351,8 @@ class App(tk.Tk):
                 self.change_btn.pack(side="right")
 
     def _show_unusual(self):
-        """Settings that change the results should never be on and out of sight."""
-        on = [text for text, variable in (("Samsung Gallery mode is on", self.samsung),
-                                          ("Originals will be moved", self.archive_originals)) if variable.get()]
-        self.unusual.configure(text=".  ".join(on) + "." if on else "")
+        """A setting that moves files should never be on and out of sight."""
+        self.unusual.configure(text="Originals will be moved." if self.archive_originals.get() else "")
 
     def _show_empty(self, title="Drop your iPhone photos here", note=""):
         self.empty_title.configure(text=title if self.can_drop or note else "Choose your iPhone photos")
@@ -498,8 +494,7 @@ class App(tk.Tk):
         except (TypeError, ValueError):
             workers = min(8, os.cpu_count() or 4)
         arguments = [str(folder), "-o", str(out), "-j", str(workers), "--gui"]
-        for flag, variable in (("--archive-originals", self.archive_originals), ("--samsung", self.samsung),
-                               ("--preserve-hdr", self.preserve_hdr)):
+        for flag, variable in (("--archive-originals", self.archive_originals), ("--preserve-hdr", self.preserve_hdr)):
             if variable.get():
                 arguments.append(flag)
         frozen = getattr(sys, "frozen", False)

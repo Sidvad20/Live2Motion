@@ -89,7 +89,7 @@ python live2motion_gui.py
 
 **Keep HDR** is on by default. Photos without HDR, or whose HDR can't be kept, are saved as normal Motion Photos. Click a photo to see what happened to it.
 
-**Options** holds the settings most people can leave alone: where to save, Samsung Gallery mode, and moving originals into `Original_Pairs` after they convert.
+**Options** holds the settings most people can leave alone: where to save, and moving originals into `Original_Pairs` after they convert.
 
 ## Command-line usage
 
