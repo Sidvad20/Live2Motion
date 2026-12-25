@@ -264,7 +264,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
 
             self.assertEqual(result, expected_output)
             self.assertTrue(result.is_file())
-            remux.assert_called_once_with(mov, False)
+            remux.assert_not_called()
             to_h264.assert_called_once()
             self.assertEqual(writer.call_args.args[1], to_h264.call_args.args[1])
 
@@ -499,6 +499,35 @@ class HdrPhotoVideoTests(unittest.TestCase):
         )
         self.assertIn("1440x1080", described)
         self.assertTrue(40 < gray < 230, gray)
+
+    def test_hlg_table_matches_tone_mapping_every_pixel(self):
+        import imageio_ffmpeg
+        import numpy as np
+
+        # Patches of everyday colours, from shadows to bright highlights.
+        random = np.random.default_rng(1)
+        light = random.uniform(0.08, 0.95, (30, 40, 1))
+        patches = np.clip(light + random.uniform(-0.18, 0.18, (30, 40, 3)), 0, 1).astype("<f4")
+        picture = patches.repeat(48, 0).repeat(48, 1).transpose(2, 0, 1).tobytes()
+        as_iphone = ("setparams=range=pc:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=gbr,"
+                     "zscale=m=2020_ncl:r=limited,format=yuv420p10le,")
+        direct = ("zscale=w=1440:h=1080,zscale=t=linear:npl=203:p=709,format=gbrpf32le,"
+                  "tonemap=mobius,zscale=p=709:t=709:m=709:r=limited,format=yuv420p")
+
+        def convert(video_filter):
+            # The bundled ffmpeg, because older ones tone map differently.
+            raw = subprocess.run(
+                [imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "rawvideo",
+                 "-pix_fmt", "gbrpf32le", "-s", "1920x1440", "-i", "-",
+                 "-vf", as_iphone + video_filter + ",format=yuv444p", "-f", "rawvideo", "-"],
+                input=picture, capture_output=True, check=True,
+            ).stdout
+            return np.frombuffer(raw, np.uint8).reshape(3, 1080, 1440)[:, 18::36, 18::36].astype(int)
+
+        table = convert(l2m._h264_filter("yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67, progressive)"))
+        difference = np.abs(table - convert(direct))
+        self.assertLess(difference.mean(), 0.5)
+        self.assertLessEqual(np.percentile(difference, 99), 2)
 
     def test_untagged_silent_portrait_clip(self):
         described, _gray = self.convert(",transpose=1,format=yuv420p", audio=False)
