@@ -62,7 +62,7 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(gui.describe_time_left(60, 10, 1210), "About 2 hours left")
 
     def test_best_photo_results(self):
-        self.assertEqual(gui.describe_picks("dp", 3, True)[0], "3 photos would make a good DP")
+        self.assertEqual(gui.describe_picks("dp", 3, True)[0], "3 good DP photos")
         self.assertEqual(gui.describe_picks("post", 1, True)[0], "1 photo worth posting")
         self.assertIn("This is the closest.", gui.describe_picks("dp", 1, False)[1])
         self.assertIn("2 photos could not be opened.", gui.describe_picks("post", 0, False, 2)[1])

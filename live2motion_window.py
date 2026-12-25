@@ -96,16 +96,16 @@ def describe_picks(kind, number, good_enough, unreadable=0):
         if not number:
             return "No clear faces found", "A DP needs one face, sharp and close enough to see." + missed
         if good_enough:
-            return (f"{count_of(number, 'photo')} would make a good DP",
+            return (count_of(number, "good DP photo"),
                     "Best first, framed for the circle. Click a photo to see why, or its tick to leave it out." + missed)
-        headline = "Nothing stands out as a DP"
+        headline = "Nothing stands out"
     else:
         if not number:
             return "Nothing to post here", "No photo is sharp and well lit enough." + missed
         if good_enough:
             return (f"{count_of(number, 'photo')} worth posting",
                     "Best first, as they would look on your profile. They are saved at full size, ready for Instagram." + missed)
-        headline = "Nothing stands out for Instagram"
+        headline = "Nothing stands out"
     return headline, (f"{'This is' if number == 1 else 'These are'} the closest. "
                       "Click a photo to see what holds it back.") + missed
 
