@@ -28,7 +28,7 @@ def main() -> int:
     exe[-1] = str(Path(exe[-1]).resolve())
     with tempfile.TemporaryDirectory(prefix="l2m-hdr-smoke-") as td:
         root = Path(td)
-        src, out = root / "src", root / "out"
+        src = root / "src"
         src.mkdir()
         primary = Image.linear_gradient("L").resize((640, 480)).convert("RGB")
         gain = Image.linear_gradient("L").resize((320, 240))
@@ -41,12 +41,19 @@ def main() -> int:
              "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src / "IMG_0001.MOV")],
             check=True,
         )
-        result = subprocess.run(
-            [*exe, "--l2m-worker", str(src), "-o", str(out), "-j", "1", "--preserve-hdr"], timeout=300)
-        with (out / "conversion_report.csv").open(encoding="utf-8-sig", newline="") as stream:
-            row = next(csv.DictReader(stream))
-        ok = result.returncode == 0 and row["image_mode"] == "ULTRA_HDR" and Path(row["output"]).is_file()
-        print("OK" if ok else "FAILED", result.returncode, row["status"], row["image_mode"], row["message"])
+        ok = True
+        for name, options in (("google", []), ("samsung", ["--samsung"])):
+            out = root / name
+            result = subprocess.run(
+                [*exe, "--l2m-worker", str(src), "-o", str(out), "-j", "1", "--preserve-hdr", *options],
+                timeout=300)
+            with (out / "conversion_report.csv").open(encoding="utf-8-sig", newline="") as stream:
+                row = next(csv.DictReader(stream))
+            passed = (result.returncode == 0 and row["image_mode"] == "ULTRA_HDR"
+                      and Path(row["output"]).is_file())
+            print("OK" if passed else "FAILED", name, result.returncode, row["status"],
+                  row["image_mode"], row["message"])
+            ok = ok and passed
         return 0 if ok else 1
 
 

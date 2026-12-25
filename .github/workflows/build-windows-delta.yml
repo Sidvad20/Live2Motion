@@ -122,7 +122,7 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            **Delta test build. Not a beta release.** Combines two unmerged changes for testing: the HDR reliability fix (PR 5) and faster Ultra HDR conversion (PR 7).
+            **Delta test build. Not a beta release.** Combines two unmerged changes for testing: the HDR reliability fix (PR 5), now including motion in Google Photos when Samsung compatibility is on, and faster Ultra HDR conversion (PR 7).
 
             Download the `Live2Motion-delta` ZIP, extract it to a new folder and run `Live2Motion.exe`. The app still shows v1.5.4. Windows SmartScreen may warn because the exe is not signed. Third-party licence texts and notices are inside the ZIP.
 
