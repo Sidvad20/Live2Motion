@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Ultra HDR conversion is about 38% faster per photo on Windows, with byte-identical output. It no longer writes a temporary file of about 100 MB for each 12 MP photo.
+- Batch reports are rewritten at most every two seconds instead of after every photo, which slowed down batches of thousands.
+
 ## v1.5.4
 
 First stable release of Live2Motion 1.5, built from the same conversion code as v1.5.4-beta.

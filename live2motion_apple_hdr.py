@@ -418,7 +418,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
     photo_path: str | Path,
     output_dir: str | Path,
     *,
-    tile_rows: int = 128,
+    tile_rows: int = 16,
     keep_in_memory: bool = False,
 ) -> dict[str, Any]:
     """Reconstruct Apple's HDR rendition into linear P3/sRGB RGBA half-float.
