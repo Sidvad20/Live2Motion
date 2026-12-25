@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -175,9 +176,14 @@ class FileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             photo = Path(temp) / "IMG_1.JPG"
             demo_photos.scene(1, 0, (90, 120)).save(photo)
-            code = ("import sys; sys.path.insert(0, sys.argv[1]); import live2motion_picks; live2motion_picks.judge(sys.argv[2]); "
-                    "loaded = list(sys.modules); sys.exit(loaded.index('live2motion_faces') > loaded.index('numpy'))")
-            self.assertEqual(subprocess.run([sys.executable, "-c", code, str(ROOT), str(photo)]).returncode, 0)
+            calm = {name: value for name, value in os.environ.items() if name != "OPENBLAS_NUM_THREADS"}
+            code = ("import os, sys; sys.path.insert(0, sys.argv[1])\n"
+                    "class Watch:\n"
+                    "    def find_spec(name, *_):\n"
+                    "        if name == 'numpy' and os.environ.get('OPENBLAS_NUM_THREADS') != '1': os._exit(1)\n"
+                    "sys.meta_path.insert(0, Watch)\n"
+                    "import live2motion_picks; live2motion_picks.judge(sys.argv[2])")
+            self.assertEqual(subprocess.run([sys.executable, "-c", code, str(ROOT), str(photo)], env=calm).returncode, 0)
 
     def test_hdr_is_cut_the_same_way_as_the_picture(self):
         with tempfile.TemporaryDirectory() as temp:
