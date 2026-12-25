@@ -65,6 +65,7 @@ The package embeds the CPython 3.11 runtime (`_internal/python311.dll` and the s
 | imageio-ffmpeg 0.8.2 (Python wrapper only) | BSD-2-Clause | `licenses/imageio-ffmpeg/` |
 | Pillow | MIT-CMU (HPND). Its Windows wheel also bundles libjpeg-turbo, libpng, libtiff, libwebp, libavif, freetype, lcms2, openjpeg, zlib and others under their own licences. | `licenses/pillow/` |
 | numpy 2.4.6 | BSD-3-Clause, with bundled OpenBLAS and other components under their own licences | `licenses/numpy/` |
+| tkinterdnd2 0.7.0, with the tkdnd library | MIT (tkinterdnd2); BSD-style (tkdnd, by George Petasis) | `licenses/tkinterdnd2/`; the tkdnd terms are at the top of `_internal/tkinterdnd2/tkdnd/win-x64/tkdnd.tcl` |
 
 ## PyInstaller bootloader
 

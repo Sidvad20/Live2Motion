@@ -283,6 +283,12 @@ def main():
 
     next_report = 0.0
 
+    def tell_window(item):
+        """Let the app window show each photo's result as soon as it is known."""
+        if args.gui:
+            keys = ("photo", "status", "message", "output", "image_mode", "hdr_warning", "video_warning")
+            print("RESULT " + json.dumps({key: item.get(key, "") for key in keys}), flush=True)
+
     def persist(force=True):
         """Rewrite both reports. Per-photo calls are rate limited: each rewrite covers
         every record, so doing it for every photo gets slower as a batch grows."""
@@ -378,6 +384,7 @@ def main():
             "pair", photo, mov, output, status, message,
             photo_bytes=photo_size, video_bytes=video_size, **extra
         ))
+        tell_window(records[-1])
         persist(force=False)
 
 
@@ -417,6 +424,7 @@ def main():
                     failed += 1
                     failures.append(f"{photo} - {error}")
                     records.append(make_record("pair", photo, mov, output, "failed", error))
+                    tell_window(records[-1])
                     persist(force=False)
                     print(f"FAIL {photo} - {error}", flush=True)
                 processed += 1

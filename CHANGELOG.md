@@ -13,9 +13,11 @@
 - Names given to avoid a clash now end in `MP.jpg`, which gallery apps need to recognise a Motion Photo.
 
 ### Changed
-- The app window is simpler: choose a folder, see how many Live Photos it holds, and convert. Samsung Gallery mode, moving originals and checking a folder without converting are under "More options".
+- A new app window, built around your photos. Drop a folder on it and your Live Photos fill the window; point at one to play it, or click it to see it large. While converting, photos wait in the dark and light up as each one is done.
+- The window is sharp on high-resolution screens, where Windows used to stretch and blur it.
+- Samsung Gallery mode, moving originals and the technical log are under "Options". "Scan only" is gone from the app, because the window shows what a folder holds before you convert; the command line still has `--dry-run`.
 - "Keep HDR" is now on by default in the app, and Samsung Gallery mode is off. Both are reset once when you update. Command-line defaults are unchanged.
-- Results use plain words, and the app offers to open the converted photos when it finishes.
+- Results use plain words. "Show problems" shows only the photos that failed, and clicking one says why.
 - An HDR run now reports how many photos kept HDR, and gives the reason for each one saved as SDR. HDR in iPhone JPEG photos is still unsupported, but is now reported.
 - Ultra HDR conversion is about 38% faster per photo on Windows, with byte-identical output. It no longer writes a temporary file of about 100 MB for each 12 MP photo.
 - Batch reports are rewritten at most every two seconds instead of after every photo, which slowed down batches of thousands.
