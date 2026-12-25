@@ -15,33 +15,12 @@ jobs:
       - uses: actions/setup-python@v6
         with: {python-version: "3.11", cache: pip}
       - run: python -m pip install -q -r requirements.txt pyinstaller==6.22.3
-      - name: Fetch main for comparison
-        run: git worktree add ../base origin/main
-      - name: Build bridges and app
-        shell: pwsh
-        run: |
-          foreach ($r in "../base", ".") {
-            Push-Location $r
-            cmake -S native/ultrahdr_bridge -B build/ultrahdr -A x64 | Select-Object -Last 2
-            cmake --build build/ultrahdr --config Release --target live2motion_ultrahdr_bridge --parallel 4 | Select-Object -Last 2
-            python -m PyInstaller --noconfirm --log-level ERROR Live2Motion.spec
-            Pop-Location
-          }
       - name: Bench
         shell: pwsh
         run: |
-          $here = (Get-Location).Path; $base = (Resolve-Path ../base).Path
+          $here = (Get-Location).Path
           mkdir ../b | Out-Null; Set-Location ../b
           python -m pip download -q --no-deps --no-binary :all: pillow-heif==1.9.0
           tar xzf pillow_heif-1.9.0.tar.gz
           python $here/perf_tmp/mkheic.py pillow_heif-1.9.0/tests/images/heif_other/pug.heic pug.heic | Out-Null
-          $ff = python -c "import imageio_ffmpeg as i;print(i.get_ffmpeg_exe())"
-          & $ff -loglevel error -y -f lavfi -i "testsrc2=s=1920x1440:r=30:d=3,noise=alls=8:allf=t" -f lavfi -i "sine=d=3:r=44100" -c:v libx265 -preset ultrafast -b:v 9M -tag:v hvc1 -x265-params log-level=error -pix_fmt yuv420p -c:a pcm_s16le clip.mov
-          Get-ChildItem clip.mov, pug.heic | Format-Table Name, Length
-          Write-Host "cores $env:NUMBER_OF_PROCESSORS"
-          foreach ($v in @("main", $base), @("new", $here), @("main", $base), @("new", $here)) {
-            $b = "$($v[1])/build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe"
-            Write-Host "PROF $($v[0])"
-            python $here/perf_tmp/stages.py $v[1] pug.heic clip.mov $b "$($v[0])"
-            python $here/perf_tmp/batch.py "$($v[0])/exe" pug.heic clip.mov 24 4 "$($v[1])/dist/Live2Motion/Live2Motion.exe" --l2m-worker
-          }
+          python $here/perf_tmp/tiles.py $here pug.heic
