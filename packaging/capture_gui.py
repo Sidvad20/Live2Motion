@@ -7,6 +7,7 @@ Runs with a throwaway home folder, so it never touches saved settings.
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 def main():
     out = Path(sys.argv[1])
+    sys.stdout.reconfigure(encoding="utf-8")    # Windows pipes can't encode the arrows otherwise
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         os.environ["HOME"] = os.environ["USERPROFILE"] = temp
@@ -74,8 +76,18 @@ def main():
             if wait is not None:
                 app.after(wait, advance)
 
+        def fail(kind, error, trace):
+            """Tk only prints callback errors, which would leave the window open forever."""
+            errors.append(error)
+            traceback.print_exception(kind, error, trace)
+            app.destroy()
+
+        errors = []
+        app.report_callback_exception = fail
         app.after(0, advance)
         app.mainloop()
+    if errors:
+        sys.exit(1)
     if hidden:
         sys.exit("Buttons are cut off in: " + ", ".join(hidden))
 
