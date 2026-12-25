@@ -48,7 +48,18 @@ Unmatched photos and videos are never moved. They remain in the source folder an
 - Python packages listed in `requirements.txt`
 - FFmpeg is supplied by `imageio-ffmpeg`; an existing FFmpeg on `PATH` takes priority, in both source runs and the portable app
 
+## Install the Windows app
+
+1. Open [GitHub Releases](https://github.com/Sidvad20/Live2Motion/releases).
+2. Download and run `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`. It installs for your user account and needs no administrator rights.
+3. Open Live2Motion from the Start menu.
+
+Running a newer installer upgrades the existing copy. Uninstall it from Windows Settings. The installer is not signed, so Windows SmartScreen may warn about it.
+
 ## Run the portable Windows app
+
+The ZIP holds the same app if you prefer not to install anything.
+
 
 1. Open [GitHub Releases](https://github.com/Sidvad20/Live2Motion/releases).
 2. Download `Live2Motion-Windows-x64-vX.Y.Z.zip`.
@@ -56,10 +67,6 @@ Unmatched photos and videos are never moved. They remain in the source folder an
 4. Double-click `Live2Motion.exe`.
 
 The portable package includes its Python runtime, HEIC support, and FFmpeg. No separate Python or FFmpeg installation is required. If an `ffmpeg` executable is already on your `PATH`, the app uses that one instead of the bundled copy.
-
-### Single-file option
-
-Each release also offers `Live2Motion-Windows-x64-vX.Y.Z.exe`, the same app packed into one file. Download it and double-click it; nothing needs extracting. It unpacks itself to a temporary folder on every launch, so the window takes a few seconds longer to appear. The matching `Live2Motion-Windows-x64-vX.Y.Z-licenses.zip` holds the third-party licence texts and notices for it.
 
 ## Run from source
 
