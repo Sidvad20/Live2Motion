@@ -26,10 +26,14 @@ def verify_file(path, samsung):
     data = path.read_bytes()
     if len(data) <= 1024:
         raise ValueError("output is unexpectedly small")
-    if samsung:
+    from live2motion_motion_photo import (
+        has_ultrahdr_image, verify_motion_photo, verify_ultrahdr_hybrid_motion_photo,
+    )
+    if data.endswith(b"SEFT") and has_ultrahdr_image(data):
+        verify_ultrahdr_hybrid_motion_photo(data)  # HDR photos have both forms of motion data
+    elif samsung:
         converter.verify(data, samsung=True)
     else:
-        from live2motion_motion_photo import verify_motion_photo
         verify_motion_photo(data)
 
 
@@ -41,26 +45,22 @@ def looks_complete(path, samsung):
         return False
 
 
-def needs_hdr_upgrade(path, photo, previous, samsung=False):
+def needs_hdr_upgrade(path, photo, previous):
     """True when an existing output should be converted again to keep HDR and motion.
 
-    Samsung-mode HDR files from v1.5.4 and earlier lack the directory that
-    Google Photos needs to find the video. SDR files are redone only when the photo has HDR we can convert, and no earlier run already tried
-    for this output: a second attempt would fail the same way and pile up copies.
+    HDR files are redone when an earlier version wrote them in a form whose
+    motion Google Photos does not play. SDR files are redone only when the photo
+    has HDR we can convert and no earlier run already tried for this output: a
+    second attempt would fail the same way and pile up copies.
     """
     from live2motion_hdr import probe_image
-    from live2motion_motion_photo import has_ultrahdr_image, verify_ultrahdr_hybrid_motion_photo
+    from live2motion_motion_photo import has_ultrahdr_image, hdr_motion_plays
     try:
         data = path.read_bytes()
     except OSError:
         return False
     if has_ultrahdr_image(data):
-        if samsung:
-            try:
-                verify_ultrahdr_hybrid_motion_photo(data)
-            except ValueError:
-                return True
-        return False
+        return not hdr_motion_plays(data)
     if previous.get("hdr_requested") and previous.get("output") == str(path):
         return False
     try:
@@ -227,7 +227,7 @@ def main():
     parser.add_argument("--prefix", default="")
     parser.add_argument("--h264", action="store_true")
     compatibility = parser.add_mutually_exclusive_group()
-    compatibility.add_argument("--samsung", action="store_true", help="Use the experimental Samsung SEF compatibility profile.")
+    compatibility.add_argument("--samsung", action="store_true", help="Add Samsung data to photos saved without HDR. HDR photos always have it.")
     compatibility.add_argument("--no-samsung", action="store_false", dest="samsung", help=argparse.SUPPRESS)
     parser.add_argument("--preserve-hdr", action="store_true", dest="preserve_hdr", help="Try supported HDR preservation; Google SDR Motion Photo is the default.")
     parser.add_argument("--no-hdr", action="store_false", dest="preserve_hdr", help=argparse.SUPPRESS)
@@ -275,7 +275,7 @@ def main():
     reserved, prepared = set(), []
     for photo, mov, target, h264, use_samsung, preserve_hdr in jobs:
         last = earlier.get((str(photo), str(mov)), {})
-        stale = (lambda path: needs_hdr_upgrade(path, photo, last, use_samsung)) if preserve_hdr else (lambda _path: False)
+        stale = (lambda path: needs_hdr_upgrade(path, photo, last)) if preserve_hdr else (lambda _path: False)
         target = non_conflicting_output(target, reserved, use_samsung, stale)
         reserved.add(str(target).casefold())
         prepared.append((photo, mov, target, h264, use_samsung, preserve_hdr))
