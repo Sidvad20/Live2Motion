@@ -1,24 +1,56 @@
 # Live2Motion
 
-**Your memories, in motion.** Convert iPhone Live Photos into Android Motion Photos with a Windows desktop GUI or command line.
+### Your iPhone Live Photos, still moving and still HDR on Android.
 
-Live2Motion pairs a still image (such as `.HEIC`, `.HEIF`, `.JPG`, or `.JPEG`) with its matching `.MOV` video and creates a single Motion Photo JPEG for compatible Android gallery apps.
+Moving to Android can turn a Live Photo into a flat picture with a stray video next to it. Live2Motion joins them back into one photo that **plays motion and shows HDR in Google Photos**, and **plays motion in Samsung Gallery** too.
 
-## Features
+**[Download for Windows](https://github.com/Sidvad20/Live2Motion/releases/latest)** · free and open source · runs entirely on your PC
 
-- Windows app that shows your Live Photos moving, takes a dropped folder, and lights up each photo as it converts
-- Converts HEIC/HEIF Live Photo stills to JPEG
-- Writes a standards-based Google Motion Photo 1.0 JPEG by default, with the MP4 as the terminal item
-- Keeps supported iPhone HDR as Ultra HDR: on by default in the app, `--preserve-hdr` on the command line
-- Adds Samsung Gallery motion data to HDR photos, and optionally to photos saved without HDR, where it may stop motion in Google Photos
-- Optional H.264 video re-encoding
-- Parallel batch processing
-- Verifies the finished Motion Photo before archiving the source pair
-- Archives successful originals separately; failed and unmatched files stay in the source folder
-- Resumes safely by verifying existing Motion Photo outputs
-- Protects existing files from silent overwrites
-- Writes a conversion manifest and CSV report
-- Dry-run scan mode
+![Live2Motion demo: a folder of Live Photos fills the window, one plays when pointed at, and each photo lights up as it converts](docs/images/demo.webp)
+
+_The real app with made-up photos. The converting part is slowed down so you can see it._
+
+## What works where
+
+| HDR iPhone photo, converted | Google Photos | Samsung Gallery |
+|---|:---:|:---:|
+| Plays motion | ✅ | ✅ |
+| Shows HDR | ✅ | Not confirmed yet |
+
+Checked on a Galaxy S23 Ultra. Other phones and app versions may differ, so try a few photos before converting a large library.
+
+HDR is kept from **HEIC** photos, the iPhone's "High Efficiency" camera setting. JPEG photos ("Most Compatible") convert with motion but without HDR.
+
+## How to use it
+
+1. **Drop in your folder.** Each Live Photo needs its `.HEIC` or `.JPG` and its `.MOV` side by side, with the same name. Point at a photo to see it play.
+2. **Press Convert.** Photos light up as each one is done.
+3. **Copy the results to your phone.** **Open converted photos** takes you to them.
+
+Your originals stay where they are. Nothing is uploaded.
+
+## Install
+
+Get the [latest release](https://github.com/Sidvad20/Live2Motion/releases/latest) for Windows 10 or 11 and pick one:
+
+- **Installer:** run `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`, then open Live2Motion from the Start menu. It needs no administrator rights. A newer installer upgrades the existing copy, and you can uninstall it from Windows Settings.
+- **Portable ZIP:** extract `Live2Motion-Windows-x64-vX.Y.Z.zip` and double-click `Live2Motion.exe`.
+
+Both include everything they need, so there is no Python or FFmpeg to install. The app is not signed, so Windows SmartScreen may warn about it.
+
+## Good to know
+
+- **Whole folders at once.** Photos convert in parallel, and an interrupted run picks up where it left off.
+- **Every result is checked.** Live2Motion verifies each finished Motion Photo, and never silently overwrites an existing file.
+- **HDR when it can, motion either way.** **Keep HDR** is on by default in the app. A photo without HDR, or whose HDR can't be kept, is saved as a normal Motion Photo. Click it to see why.
+- **Video in HDR photos is converted** to H.264, at most 1080 pixels on the short side, so that it plays in Google Photos. Photos saved without HDR keep the original video.
+- **Standard format.** Results are Google Motion Photo 1.0 JPEGs, with Ultra HDR where HDR is kept.
+
+**Options** holds where to save and whether to move originals after they convert. By default, results go into a folder next to yours named `<source-folder>_MotionPhotos`.
+
+---
+
+The rest of this page is for the details, the command line and running from source.
 
 ## Output folder layout
 
@@ -40,56 +72,6 @@ Choose an output **root** folder. Live2Motion creates this structure inside it:
 Archiving is off by default, so originals stay in the source folder. Turn on **Move originals when done** under **Options** in the GUI, or pass `--archive-originals` on the command line, to move successful pairs into `Original_Pairs`. When archiving is on, both original files are copied to a temporary staging location and checked before the source copies are removed. If conversion fails, the pair stays untouched in the source folder. If archiving fails, the Motion Photo remains safe and the originals are retained wherever possible with the problem recorded in the report.
 
 Unmatched photos and videos are never moved. They remain in the source folder and are listed in `unpaired.txt` and the manifest/report.
-
-## Requirements
-
-- Windows 10/11 recommended for the desktop GUI
-- Python 3.10 or newer for running from source
-- Python packages listed in `requirements.txt`
-- FFmpeg is supplied by `imageio-ffmpeg`; an existing FFmpeg on `PATH` takes priority, in both source runs and the portable app
-
-## Install the Windows app
-
-1. Open [GitHub Releases](https://github.com/Sidvad20/Live2Motion/releases).
-2. Download and run `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`. It installs for your user account and needs no administrator rights.
-3. Open Live2Motion from the Start menu.
-
-Running a newer installer upgrades the existing copy. Uninstall it from Windows Settings. The installer is not signed, so Windows SmartScreen may warn about it.
-
-## Run the portable Windows app
-
-The ZIP holds the same app if you prefer not to install anything.
-
-
-1. Open [GitHub Releases](https://github.com/Sidvad20/Live2Motion/releases).
-2. Download `Live2Motion-Windows-x64-vX.Y.Z.zip`.
-3. Extract the ZIP to a folder.
-4. Double-click `Live2Motion.exe`.
-
-The portable package includes its Python runtime, HEIC support, and FFmpeg. No separate Python or FFmpeg installation is required. If an `ffmpeg` executable is already on your `PATH`, the app uses that one instead of the bundled copy.
-
-## Run from source
-
-1. Install [Python 3.10+](https://www.python.org/downloads/) and enable **Add Python to PATH** during setup.
-2. Download this repository using **Code → Download ZIP**, then extract it.
-3. Open Terminal in the extracted project folder and run:
-
-   ```powershell
-   python -m pip install -r requirements.txt
-   ```
-
-## Run the GUI
-
-```powershell
-python live2motion_gui.py
-```
-
-1. Drop your iPhone photos folder on the window, or press **Choose folder**. Your Live Photos appear; point at one to play it. The results go into a folder next to yours, named `<source-folder>_MotionPhotos`, unless you pick another in **Options**.
-2. Press **Convert**. Photos light up as each one is done. When it finishes, **Open converted photos** shows the results.
-
-**Keep HDR** is on by default. Photos without HDR, or whose HDR can't be kept, are saved as normal Motion Photos. Click a photo to see what happened to it.
-
-**Options** holds the settings most people can leave alone: where to save, and moving originals into `Original_Pairs` after they convert.
 
 ## Command-line usage
 
@@ -127,13 +109,31 @@ Edited or renamed exports are paired by their actual filename stem. Files withou
 
 ## Safety and limitations
 
-- Original files are archived, not recompressed or modified.
+- Original files are never recompressed or modified.
 - Failed and unmatched source files remain in the source folder.
 - Existing output/archive files are not silently overwritten; conflicting names receive a numeric suffix.
 - Test a small batch before converting a large library.
 - Google Photos is the primary compatibility target. HDR photos have been checked only on a Galaxy S23 Ultra, so try a few on your phone before converting a large library.
 - Gallery compatibility can vary by Android device and app version; verify a few results on your phone first.
 - This project is not affiliated with Apple, Google, or Samsung.
+
+## Run from source
+
+You need Python 3.10 or newer. FFmpeg comes with the `imageio-ffmpeg` package. An FFmpeg already on your `PATH` takes priority, in source runs and in the Windows app.
+
+1. Install [Python 3.10+](https://www.python.org/downloads/) and enable **Add Python to PATH** during setup.
+2. Download this repository using **Code → Download ZIP**, then extract it.
+3. Open Terminal in the extracted project folder and run:
+
+   ```powershell
+   python -m pip install -r requirements.txt
+   ```
+
+4. Start the app:
+
+   ```powershell
+   python live2motion_gui.py
+   ```
 
 ## Development checks
 
