@@ -192,6 +192,7 @@ class Tile:
     thumb: Image.Image = field(default=None, repr=False)
     loading: bool = False
     broken: bool = False
+    arriving: bool = False      # done, and lights up once its picture is loaded
     fade: tuple = None          # (from, to, start time, seconds)
     flash: float = 0.0          # when its flash starts
 
@@ -343,15 +344,19 @@ class PhotoWall(tk.Canvas):
             if picture is SKIPPED:
                 if near():      # scrolled away and back again
                     self._want(tile)
+                else:
+                    self._ignite(tile)
                 return
             if picture is None:
                 tile.broken = True
+                self._ignite(tile)
                 return
             tile.thumb = picture
             self.kept[tile] = True
             self.kept.move_to_end(tile)
             while len(self.kept) > KEPT_THUMBS:
                 self.kept.popitem(last=False)[0].thumb = None
+            self._ignite(tile)
             self._redraw(tile)
 
         self.loader.add(near, load, done)
@@ -414,7 +419,7 @@ class PhotoWall(tk.Canvas):
         self.loader.clear()
         now, visible = time.monotonic(), set(self._visible()) if self.shown else ()
         for index, tile in enumerate(self.shown):
-            tile.loading = False
+            tile.loading = tile.arriving = False
             tile.status, tile.message, tile.output, tile.hdr = "", "", "", False
             if self.motion and index in visible:
                 tile.fade = (tile.lit, UNLIT, now + (index % self.columns) * .03, .5)
@@ -431,27 +436,30 @@ class PhotoWall(tk.Canvas):
 
     def light(self, tile, follow=True):
         """Light one finished photo, and keep up with the newest."""
-        now = time.monotonic()
-        if self.motion:
-            tile.fade = (UNLIT, 1.0, now, .6)
-            tile.flash = now
-            self.active.add(tile)
-        tile.lit = 1.0
-        if tile.output and not tile.thumb:
-            self._want_if_visible(tile)
-        if follow and now - self.touched > 4:
+        tile.arriving = True
+        if tile.output and not tile.thumb and self._index(tile) is not None:
+            self._want(tile)
+        else:
+            self._ignite(tile)
+        if follow and time.monotonic() - self.touched > 4:
             try:
                 row = self.shown.index(tile) // self.columns
             except ValueError:
                 return
             self.target = min(self._furthest(), max(0, (row + 1.5) * self.cell - self.winfo_height()))
-        if not self.motion:
-            self._redraw(tile)
         self._run()
 
-    def _want_if_visible(self, tile):
-        if self._index(tile) is not None:
-            self._want(tile)
+    def _ignite(self, tile):
+        if not tile.arriving:
+            return
+        tile.arriving, tile.lit = False, 1.0
+        if self.motion:
+            now = time.monotonic()
+            tile.fade, tile.flash = (UNLIT, 1.0, now, .6), now
+            self.active.add(tile)
+            self._run()
+        else:
+            self._redraw(tile)
 
     def lights_up(self, wave=False):
         """End of a run: light everything, with one sweep across the wall if it went well."""
@@ -466,7 +474,7 @@ class PhotoWall(tk.Canvas):
             if self.motion:
                 self.active.add(tile)
         for tile in self.tiles:
-            tile.lit = 1.0
+            tile.lit, tile.arriving = 1.0, False
         self._render()
         for index in self.items:
             self._draw(index)

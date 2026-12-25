@@ -507,6 +507,7 @@ class App(tk.Tk):
 
         self.running, self.cancelled = True, False
         self.results, self.total, self.started = [], len(self.wall.tiles), time.monotonic()
+        self.asked_for_hdr = self.preserve_hdr.get()
         self.wall.filter(None)
         self.wall.lights_down()
         self._say(f"0 of {self.total:,}", "Getting started")
@@ -562,6 +563,8 @@ class App(tk.Tk):
             self.write_log(line + "\n")
             return
         result = json.loads(line[7:])
+        if not self.asked_for_hdr:
+            result["hdr_warning"] = ""      # the person turned HDR off, so it is not news
         self.results.append(result)
         tile = self.by_photo.get(result["photo"])
         if tile:

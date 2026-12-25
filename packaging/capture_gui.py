@@ -114,6 +114,11 @@ def run(out, photos, count):
         yield from until("same folder again", lambda: app.state_name == "ready")
         assert app.main_btn["text"] == "Convert 1 photo", app.main_btn["text"]
         yield 500
+        app.preserve_hdr.set(False)         # and once more without HDR, into a new folder
+        app.output_path.set(str(photos) + " SDR")
+        app.start()
+        yield from until("finish without HDR", lambda: app.state_name == "finished", 120)
+        assert app.detail["text"] == "1 could not be converted.", app.detail["text"]
         app.on_close()
 
     script = steps()
