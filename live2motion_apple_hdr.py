@@ -11,6 +11,7 @@ import math
 import re
 import struct
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -369,6 +370,26 @@ def reconstruct_apple_hdr_pixels(sdr_encoded, gain_encoded, headroom: float):
     )
 
 
+def _hdr_half_float_table(headroom: float):
+    """Return linear HDR as half-float for every [gain code, SDR code] pair.
+
+    Both inputs are 8-bit, so there are only 65,536 possible results. Looking
+    them up gives the same values as reconstruct_apple_hdr_pixels() on the
+    whole photo, without computing two powers for each of its pixels.
+    """
+    import numpy as np
+
+    gain, sdr = np.mgrid[0:256, 0:256].astype(np.uint8)
+    linear = reconstruct_apple_hdr_pixels(
+        np.repeat(sdr[..., None], 3, axis=2), gain, headroom
+    )[..., 0]
+    if not np.isfinite(linear).all():
+        raise ValueError("HDR reconstruction produced a non-finite pixel")
+    if linear.min() < 0.0 or linear.max() > float(headroom) + 1e-4:
+        raise ValueError("HDR reconstruction produced values outside the declared headroom")
+    return linear.astype("<f2")
+
+
 def _supported_source_gamut(icc_profile: bytes | None) -> tuple[str, str]:
     """Return the explicitly supported linearization/gamut pair for an ICC."""
     if not icc_profile:
@@ -427,8 +448,9 @@ def reconstruct_apple_hdr_linear_rgba16f(
         raise ValueError("No Apple HDR gain-map auxiliary image is present")
 
     raw_fallback = source.read_bytes() if not info.get("xmp") else None
+    get_aux_image = lru_cache(maxsize=1)(heif.get_aux_image)  # decode the gain map once
     evidence = inspect_apple_gainmap(
-        info, heif.size, heif.get_aux_image, raw_file_bytes=raw_fallback
+        info, heif.size, get_aux_image, raw_file_bytes=raw_fallback
     )
     if not evidence.hdr_validated:
         details = "; ".join(evidence.errors + evidence.warnings)
@@ -439,7 +461,7 @@ def reconstruct_apple_hdr_linear_rgba16f(
         raise ValueError("Apple HDR headroom is outside libultrahdr half-float's supported nominal range")
 
     primary = heif.to_pillow()
-    gain_aux = heif.get_aux_image(ids[0])
+    gain_aux = get_aux_image(ids[0])
     gain_source = gain_aux.to_pillow()
 
     if primary.size != tuple(heif.size):
@@ -487,7 +509,9 @@ def reconstruct_apple_hdr_linear_rgba16f(
         icc_profile=icc_profile,
     )
 
-    max_expected = float(headroom)
+    hdr_table = _hdr_half_float_table(headroom).ravel()
+    sdr_pixels = np.asarray(primary_rgb, dtype=np.uint8)
+    gain_pixels = np.asarray(gain_full, dtype=np.uint8)
     rows_written = 0
     try:
         with base_part.open("rb") as check:
@@ -496,23 +520,12 @@ def reconstruct_apple_hdr_linear_rgba16f(
         with raw_part.open("wb") as stream:
             for top in range(0, height, tile_rows):
                 bottom = min(height, top + tile_rows)
-                sdr_tile = np.asarray(
-                    primary_rgb.crop((0, top, width, bottom)), dtype=np.uint8
-                )
-                gain_tile = np.asarray(
-                    gain_full.crop((0, top, width, bottom)), dtype=np.uint8
-                )
-                hdr_tile = reconstruct_apple_hdr_pixels(
-                    sdr_tile, gain_tile, headroom
-                )
-                if not np.isfinite(hdr_tile).all():
-                    raise ValueError("HDR reconstruction produced a non-finite pixel")
-                if hdr_tile.min() < 0.0 or hdr_tile.max() > max_expected + 1e-4:
-                    raise ValueError("HDR reconstruction produced values outside the declared headroom")
+                table_index = gain_pixels[top:bottom, :, None].astype(np.uint16)
+                table_index = (table_index << 8) | sdr_pixels[top:bottom]
                 rgba = np.empty((bottom - top, width, 4), dtype="<f2")
-                rgba[..., :3] = hdr_tile
+                rgba[..., :3] = hdr_table[table_index]
                 rgba[..., 3] = 1.0
-                stream.write(rgba.tobytes(order="C"))
+                stream.write(rgba)
                 rows_written += bottom - top
             stream.flush()
 

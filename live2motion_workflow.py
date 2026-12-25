@@ -9,11 +9,15 @@ import os
 import shutil
 import struct
 import sys
+import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import live2motion as converter
+
+# Least time between report rewrites while photos are finishing.
+REPORT_INTERVAL_SECONDS = 2.0
 
 
 def verify_file(path, samsung):
@@ -231,8 +235,16 @@ def main():
     out_root.mkdir(parents=True, exist_ok=True)
     previous, records = load_records(out_root), []
 
-    def persist():
+    next_report = 0.0
+
+    def persist(force=True):
+        """Rewrite both reports. Per-photo calls are rate limited: each rewrite covers
+        every record, so doing it for every photo gets slower as a batch grows."""
+        nonlocal next_report
+        if not force and time.monotonic() < next_report:
+            return
         write_reports(out_root, root, merge_records(previous, records))
+        next_report = time.monotonic() + REPORT_INTERVAL_SECONDS
 
     records.extend(make_record("unmatched_photo", photo=p, status="unmatched", message="No matching MOV; left in source.")
                    for p in unmatched_photos)
@@ -317,8 +329,7 @@ def main():
             "pair", photo, mov, output, status, message,
             photo_bytes=photo_size, video_bytes=video_size, **extra
         ))
-        persist()
-
+        persist(force=False)
 
     todo = []
     for photo, mov, output, h264, use_samsung, preserve_hdr in jobs:
@@ -331,31 +342,33 @@ def main():
         else:
             todo.append((photo, mov, output, h264, use_samsung, preserve_hdr))
 
-    if todo:
-        with ProcessPoolExecutor(max_workers=args.workers) as executor:
-            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
-                mov, output, use_samsung = job[1], job[2], job[4]
-                if status == "OK":
-                    try:
-                        verify_file(output, use_samsung)
-                    except Exception as exc:
-                        status, error = "FAIL", f"on-disk verification failed: {exc}"
-                if status == "OK":
-                    converted += 1
-                    handle_success(photo, mov, output, conversion_info=conversion_info)
-                else:
-                    failed += 1
-                    failures.append(f"{photo} - {error}")
-                    records.append(make_record("pair", photo, mov, output, "failed", error))
-                    persist()
-                    print(f"FAIL {photo} - {error}", flush=True)
-                processed += 1
-                if args.gui:
-                    print(f"PROGRESS {processed} {len(jobs)}", flush=True)
-                elif processed % 25 == 0 or processed == len(jobs):
-                    print(f"  {processed}/{len(jobs)} processed", flush=True)
-
-    persist()
+    try:
+        if todo:
+            with ProcessPoolExecutor(max_workers=args.workers) as executor:
+                for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
+                    mov, output, use_samsung = job[1], job[2], job[4]
+                    if status == "OK":
+                        try:
+                            verify_file(output, use_samsung)
+                        except Exception as exc:
+                            status, error = "FAIL", f"on-disk verification failed: {exc}"
+                    if status == "OK":
+                        converted += 1
+                        handle_success(photo, mov, output, conversion_info=conversion_info)
+                    else:
+                        failed += 1
+                        failures.append(f"{photo} - {error}")
+                        records.append(make_record("pair", photo, mov, output, "failed", error))
+                        persist(force=False)
+                        print(f"FAIL {photo} - {error}", flush=True)
+                    processed += 1
+                    if args.gui:
+                        print(f"PROGRESS {processed} {len(jobs)}", flush=True)
+                    elif processed % 25 == 0 or processed == len(jobs):
+                        print(f"  {processed}/{len(jobs)} processed", flush=True)
+    finally:
+        # Also after an unexpected error: finished photos must reach the reports.
+        persist()
     write_unpaired(out_root, unmatched_photos, unmatched_movs, failures)
     summary = (f"Finished: {converted} converted, {already} already complete, {failed} failed, "
                f"{archived} original pairs archived, {archive_warnings} archive warnings, "

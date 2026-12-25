@@ -4,11 +4,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -154,6 +154,28 @@ std::vector<std::uint8_t> ReadBytes(const fs::path& path, std::uint64_t max_byte
   return data;
 }
 
+std::unique_ptr<std::uint16_t[]> ReadHalfFloatPixels(const fs::path& path,
+                                                     std::uint64_t expected_bytes) {
+  std::error_code ec;
+  const auto size = fs::file_size(path, ec);
+  if (ec) {
+    throw std::runtime_error("Cannot read input file size: " + path.string());
+  }
+  if (size != expected_bytes) {
+    throw std::runtime_error(
+        "RGBA half-float input size does not match width × height × 8 bytes");
+  }
+  // Default-initialised on purpose: every byte is overwritten by the read.
+  std::unique_ptr<std::uint16_t[]> pixels(
+      new std::uint16_t[static_cast<std::size_t>(expected_bytes / sizeof(std::uint16_t))]);
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream || !stream.read(reinterpret_cast<char*>(pixels.get()),
+                              static_cast<std::streamsize>(expected_bytes))) {
+    throw std::runtime_error("Could not read input file: " + path.string());
+  }
+  return pixels;
+}
+
 void Check(const char* operation, const uhdr_error_info_t& status) {
   if (status.error_code == UHDR_CODEC_OK) {
     return;
@@ -219,21 +241,13 @@ void Encode(const Args& args) {
     throw std::runtime_error("SDR base input is not a JPEG");
   }
 
-  auto raw_bytes = ReadBytes(args.hdr_raw, expected_raw_bytes);
-  if (raw_bytes.size() != expected_raw_bytes) {
-    throw std::runtime_error(
-        "RGBA half-float input size does not match width × height × 8 bytes");
-  }
+  // Windows x64 is little-endian, so the file's binary16 channel layout is read
+  // straight into the pixel buffer. A second copy would cost 8 bytes per pixel.
+  const auto hdr_pixels = ReadHalfFloatPixels(args.hdr_raw, expected_raw_bytes);
   if (fs::exists(args.output)) {
     throw std::runtime_error("Refusing to overwrite existing Ultra HDR output: " +
                              args.output.string());
   }
-
-  // Windows x64 is little-endian. Preserve the exact little-endian IEEE-754
-  // binary16 channel layout emitted by the Python reconstruction stage.
-  std::vector<std::uint16_t> hdr_pixels(
-      static_cast<std::size_t>(pixel_count) * 4U);
-  std::memcpy(hdr_pixels.data(), raw_bytes.data(), raw_bytes.size());
 
   uhdr_raw_image_t hdr_image{};
   hdr_image.fmt = UHDR_IMG_FMT_64bppRGBAHalfFloat;
@@ -242,7 +256,7 @@ void Encode(const Args& args) {
   hdr_image.range = UHDR_CR_FULL_RANGE;
   hdr_image.w = args.width;
   hdr_image.h = args.height;
-  hdr_image.planes[UHDR_PLANE_PACKED] = hdr_pixels.data();
+  hdr_image.planes[UHDR_PLANE_PACKED] = hdr_pixels.get();
   hdr_image.stride[UHDR_PLANE_PACKED] = args.width;
 
   uhdr_compressed_image_t sdr_image{};
