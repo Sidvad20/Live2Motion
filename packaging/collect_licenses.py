@@ -20,6 +20,7 @@ DISTRIBUTIONS = {
     "numpy": "numpy",
     "imageio-ffmpeg": "imageio-ffmpeg",
     "pyinstaller": "pyinstaller",
+    "tkinterdnd2": "tkinterdnd2",
 }
 
 LICENCE_MARKERS = ("license", "licence", "copying", "notice", "authors")
