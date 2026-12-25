@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Batch orchestration, safe original archiving, and conversion reports."""
 import argparse
+import contextlib
 import csv
 import datetime
 import filecmp
@@ -9,11 +10,15 @@ import os
 import shutil
 import struct
 import sys
+import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import live2motion as converter
+
+# Least time between report rewrites while photos are finishing.
+REPORT_INTERVAL_SECONDS = 2.0
 
 
 def verify_file(path, samsung):
@@ -21,10 +26,14 @@ def verify_file(path, samsung):
     data = path.read_bytes()
     if len(data) <= 1024:
         raise ValueError("output is unexpectedly small")
-    if samsung:
+    from live2motion_motion_photo import (
+        has_ultrahdr_image, verify_motion_photo, verify_ultrahdr_hybrid_motion_photo,
+    )
+    if data.endswith(b"SEFT") and has_ultrahdr_image(data):
+        verify_ultrahdr_hybrid_motion_photo(data)  # HDR photos have both forms of motion data
+    elif samsung:
         converter.verify(data, samsung=True)
     else:
-        from live2motion_motion_photo import verify_motion_photo
         verify_motion_photo(data)
 
 
@@ -33,6 +42,30 @@ def looks_complete(path, samsung):
         verify_file(path, samsung)
         return True
     except Exception:
+        return False
+
+
+def needs_hdr_upgrade(path, photo, previous):
+    """True when an existing output should be converted again to keep HDR and motion.
+
+    HDR files are redone when an earlier version wrote them in a form whose
+    motion Google Photos does not play. SDR files are redone only when the photo
+    has HDR we can convert and no earlier run already tried for this output: a
+    second attempt would fail the same way and pile up copies.
+    """
+    from live2motion_hdr import probe_image
+    from live2motion_motion_photo import has_ultrahdr_image, hdr_motion_plays
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    if has_ultrahdr_image(data):
+        return not hdr_motion_plays(data)
+    if previous.get("hdr_requested") and previous.get("output") == str(path):
+        return False
+    try:
+        return probe_image(photo).hdr_validated
+    except OSError:
         return False
 
 
@@ -133,7 +166,7 @@ record = make_record
 def write_reports(out_root, source_root, records):
     out_root.mkdir(parents=True, exist_ok=True)
     manifest = {
-        "schema_version": 4, "app_version": "1.5.3-beta",
+        "schema_version": 4, "app_version": "1.5.5",
         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "source_root": str(source_root), "output_root": str(out_root), "records": records,
     }
@@ -166,16 +199,22 @@ def write_unpaired(out_root, photos, movs, failures):
             stream.writelines(f"  {item}\n" for item in failures)
 
 
-def non_conflicting_output(path, reserved, samsung):
-    if str(path).casefold() not in reserved:
-        if not path.exists() or looks_complete(path, samsung):
-            return path
+def non_conflicting_output(path, reserved, samsung, stale=lambda _path: False):
+    def usable(candidate):
+        return str(candidate).casefold() not in reserved and (
+            not candidate.exists()
+            or (looks_complete(candidate, samsung) and not stale(candidate))
+        )
+
+    if usable(path):
+        return path
+    # Gallery apps only recognise Motion Photos whose name ends in "MP".
+    stem, tail = (path.stem[:-2], "MP") if path.stem.upper().endswith("MP") else (path.stem, "")
     index = 2
     while True:
-        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
-        if str(candidate).casefold() not in reserved:
-            if not candidate.exists() or looks_complete(candidate, samsung):
-                return candidate
+        candidate = path.with_name(f"{stem}_{index}{tail}{path.suffix}")
+        if usable(candidate):
+            return candidate
         index += 1
 
 
@@ -188,7 +227,7 @@ def main():
     parser.add_argument("--prefix", default="")
     parser.add_argument("--h264", action="store_true")
     compatibility = parser.add_mutually_exclusive_group()
-    compatibility.add_argument("--samsung", action="store_true", help="Use the experimental Samsung SEF compatibility profile.")
+    compatibility.add_argument("--samsung", action="store_true", help="Add Samsung data to photos saved without HDR. HDR photos always have it.")
     compatibility.add_argument("--no-samsung", action="store_false", dest="samsung", help=argparse.SUPPRESS)
     parser.add_argument("--preserve-hdr", action="store_true", dest="preserve_hdr", help="Try supported HDR preservation; Google SDR Motion Photo is the default.")
     parser.add_argument("--no-hdr", action="store_false", dest="preserve_hdr", help=argparse.SUPPRESS)
@@ -221,18 +260,43 @@ def main():
             for p, m, target in converter.out_names(
                 pairs, root, motion_dir, args.prefix, args.flat, samsung=samsung
             )]
+    out_root.mkdir(parents=True, exist_ok=True)
+    previous, records = load_records(out_root), []
+    earlier = {(r.get("photo"), r.get("video")): r for r in previous if r.get("type") == "pair"}
+
+    def recorded_details(photo, mov, output):
+        """What the run that made this output recorded about it."""
+        last = earlier.get((str(photo), str(mov)), {})
+        if last.get("output") != str(output):
+            return {}
+        keys = ("profile", "image_mode", "hdr_requested", "hdr_warning", "video_warning")
+        return {key: last[key] for key in keys if key in last}
+
     reserved, prepared = set(), []
     for photo, mov, target, h264, use_samsung, preserve_hdr in jobs:
-        target = non_conflicting_output(target, reserved, use_samsung)
+        last = earlier.get((str(photo), str(mov)), {})
+        stale = (lambda path: needs_hdr_upgrade(path, photo, last)) if preserve_hdr else (lambda _path: False)
+        target = non_conflicting_output(target, reserved, use_samsung, stale)
         reserved.add(str(target).casefold())
         prepared.append((photo, mov, target, h264, use_samsung, preserve_hdr))
     jobs = prepared
 
-    out_root.mkdir(parents=True, exist_ok=True)
-    previous, records = load_records(out_root), []
+    next_report = 0.0
 
-    def persist():
+    def tell_window(item):
+        """Let the app window show each photo's result as soon as it is known."""
+        if args.gui:
+            keys = ("photo", "status", "message", "output", "image_mode", "hdr_warning", "video_warning")
+            print("RESULT " + json.dumps({key: item.get(key, "") for key in keys}), flush=True)
+
+    def persist(force=True):
+        """Rewrite both reports. Per-photo calls are rate limited: each rewrite covers
+        every record, so doing it for every photo gets slower as a batch grows."""
+        nonlocal next_report
+        if not force and time.monotonic() < next_report:
+            return
         write_reports(out_root, root, merge_records(previous, records))
+        next_report = time.monotonic() + REPORT_INTERVAL_SECONDS
 
     records.extend(make_record("unmatched_photo", photo=p, status="unmatched", message="No matching MOV; left in source.")
                    for p in unmatched_photos)
@@ -255,7 +319,8 @@ def main():
             if complete and args.archive_originals:
                 note += " Original pair would be archived."
             records.append(make_record("pair", photo, mov, output,
-                                       "already_converted" if complete else "planned", note))
+                                       "already_converted" if complete else "planned", note,
+                                       **recorded_details(photo, mov, output)))
             if args.gui:
                 print(f"PROGRESS {index} {len(jobs)}", flush=True)
         persist()
@@ -273,11 +338,12 @@ def main():
                 pass
 
     processed = converted = already = failed = archived = archive_warnings = 0
+    hdr_kept = hdr_lost = no_hdr = 0
     failures = []
 
     def handle_success(photo, mov, output, existed=False, conversion_info=None):
         nonlocal archived, archive_warnings
-        conversion_info = conversion_info or {}
+        conversion_info = conversion_info or (recorded_details(photo, mov, output) if existed else {})
         photo_size = photo.stat().st_size if photo.exists() else ""
         video_size = mov.stat().st_size if mov.exists() else ""
         profile = conversion_info.get("profile", "")
@@ -293,6 +359,7 @@ def main():
             if warning_text:
                 message += " " + warning_text
         extra = {
+            "hdr_requested": bool(conversion_info.get("hdr_requested")),
             "profile": profile,
             "image_mode": image_mode,
             "hdr_warning": hdr_warning,
@@ -317,7 +384,8 @@ def main():
             "pair", photo, mov, output, status, message,
             photo_bytes=photo_size, video_bytes=video_size, **extra
         ))
-        persist()
+        tell_window(records[-1])
+        persist(force=False)
 
 
     todo = []
@@ -332,8 +400,9 @@ def main():
             todo.append((photo, mov, output, h264, use_samsung, preserve_hdr))
 
     if todo:
-        with ProcessPoolExecutor(max_workers=args.workers) as executor:
-            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=2)):
+        with ProcessPoolExecutor(max_workers=args.workers) as executor, contextlib.ExitStack() as on_exit:
+            on_exit.callback(persist)  # an unexpected error must not lose finished photos
+            for job, (status, photo, error, conversion_info) in zip(todo, executor.map(converter._job, todo, chunksize=1)):
                 mov, output, use_samsung = job[1], job[2], job[4]
                 if status == "OK":
                     try:
@@ -342,12 +411,21 @@ def main():
                         status, error = "FAIL", f"on-disk verification failed: {exc}"
                 if status == "OK":
                     converted += 1
+                    if conversion_info.get("hdr_requested"):
+                        if conversion_info.get("image_mode") == "ULTRA_HDR":
+                            hdr_kept += 1
+                        elif conversion_info.get("hdr_detected"):
+                            hdr_lost += 1
+                            print(f"HDR NOT KEPT {photo} - {conversion_info.get('hdr_warning', '')}", flush=True)
+                        else:
+                            no_hdr += 1
                     handle_success(photo, mov, output, conversion_info=conversion_info)
                 else:
                     failed += 1
                     failures.append(f"{photo} - {error}")
                     records.append(make_record("pair", photo, mov, output, "failed", error))
-                    persist()
+                    tell_window(records[-1])
+                    persist(force=False)
                     print(f"FAIL {photo} - {error}", flush=True)
                 processed += 1
                 if args.gui:
@@ -360,6 +438,8 @@ def main():
     summary = (f"Finished: {converted} converted, {already} already complete, {failed} failed, "
                f"{archived} original pairs archived, {archive_warnings} archive warnings, "
                f"{len(unmatched_photos) + len(unmatched_movs)} unmatched files.")
+    if args.preserve_hdr and converted:
+        summary += f" HDR: {hdr_kept} kept, {hdr_lost} saved as SDR, {no_hdr} had no HDR in the photo."
     print(summary, flush=True)
     print(f"Motion Photos: {motion_dir}\nOriginal archive: {archive_dir}\nReports: {out_root}", flush=True)
     if failed or archive_warnings:

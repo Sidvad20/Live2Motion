@@ -172,8 +172,7 @@ def main() -> int:
         "3. Open the same file in Google Photos and check motion playback.\n"
         "4. Check that the Ultra HDR highlight effect remains visible.\n\n"
         "This is a legacy cross-vendor compatibility profile, not strict Motion\n"
-        "Photo Format 1.0: the Samsung SEF footer follows the MP4, and Google\n"
-        "compatibility relies on the legacy MicroVideoOffset metadata. Device\n"
+        "Photo Format 1.0: the Samsung SEF footer follows the MP4. Device\n"
         "behaviour must be confirmed in both apps.\n",
         encoding="utf-8",
     )

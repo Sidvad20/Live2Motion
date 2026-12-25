@@ -2,3 +2,4 @@ pillow
 pillow-heif
 imageio-ffmpeg==0.8.2
 numpy>=1.26
+tkinterdnd2==0.7.0

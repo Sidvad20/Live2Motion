@@ -1,6 +1,6 @@
-name: Build one-file Windows delta (test only)
+name: Build portable Windows delta (test only)
 
-# Test builds of a single self-contained Live2Motion-delta.exe.
+# Test builds of the portable ZIP. It runs next to an installed or released copy.
 # Each run uploads a workflow artifact and publishes a GitHub pre-release
 # tagged delta-v<base>.<run>, clearly labelled as a test build. The tag does not
 # match the beta workflow's v*.*.* pattern, is never marked latest, and the
@@ -12,15 +12,13 @@ on:
       - "delta/**"
       - "claude/**"
     paths:
-      - "Live2MotionOneFile.spec"
-      - "packaging/smoke_onefile_convert.py"
       - ".github/workflows/build-windows-delta.yml"
 
 permissions:
   contents: write
 
 env:
-  DELTA_BASE_VERSION: v1.5.3
+  DELTA_BASE_VERSION: v1.5.5
 
 jobs:
   build-delta:
@@ -51,49 +49,53 @@ jobs:
           & ".\build\ultrahdr\Release\live2motion_ultrahdr_bridge.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "Native Ultra HDR bridge smoke test failed." }
 
-      - name: Build one-file GUI executable
-        run: python -m PyInstaller --noconfirm --clean Live2MotionOneFile.spec
+      - name: Smoke-test actual Ultra HDR encoding
+        run: python tests/native_bridge_smoke.py build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe
 
-      - name: Smoke-test bundled runtime and FFmpeg
+      - name: Use the app window on made-up photos
+        run: python packaging/capture_gui.py window
+
+      - name: Show the test build number in the app
+        shell: python
+        run: |
+          import os, pathlib, re
+          path = pathlib.Path("live2motion_gui.py")
+          label = f"{os.environ['DELTA_BASE_VERSION']} test build {os.environ['GITHUB_RUN_NUMBER']}"
+          text, count = re.subn(r"(?m)^APP_VERSION = .*$", f'APP_VERSION = "{label}"', path.read_text(encoding="utf-8"))
+          assert count == 1
+          path.write_text(text, encoding="utf-8")
+          print("App version:", label)
+
+      - name: Build portable GUI application
+        run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
+
+      - name: Smoke-test packaged runtime, conversion and startup
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath ".\dist\Live2Motion-delta.exe" -ArgumentList "--l2m-self-test" -PassThru -Wait
-          Get-Content "$env:TEMP\Live2Motion-self-test.log" | Select-Object -First 3
-          if ($p.ExitCode -ne 0) { throw "One-file runtime or FFmpeg self-test failed." }
-
-      - name: Smoke-test a real conversion through the worker
-        run: python packaging/smoke_onefile_convert.py dist/Live2Motion-delta.exe
-
-      - name: Smoke-test actual GUI startup
-        shell: pwsh
-        run: |
-          $app = Start-Process -FilePath (Resolve-Path ".\dist\Live2Motion-delta.exe").Path -PassThru
-          try {
-            # One-file builds unpack themselves first, so allow a longer start.
-            Start-Sleep -Seconds 15
-            $app.Refresh()
-            if ($app.HasExited) { throw "GUI exited during startup with code $($app.ExitCode)." }
-            Write-Host "GUI startup OK: process remained alive for fifteen seconds."
-          }
-          finally {
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
-          }
+          $exe = (Resolve-Path ".\dist\Live2Motion\Live2Motion.exe").Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--l2m-self-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Packaged runtime or FFmpeg self-test failed." }
+          python packaging/smoke_onefile_convert.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "Packaged conversion smoke test failed." }
+          python packaging/smoke_hdr_convert.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Ultra HDR smoke test failed." }
+          ./packaging/measure_startup.ps1 -Exe $exe -MaxSeconds 4
 
       - name: Collect licence bundle
         shell: pwsh
         run: |
-          $lic = ".\delta-licenses\licenses"
+          $lic = ".\dist\Live2Motion\licenses"
           New-Item -ItemType Directory -Force $lic | Out-Null
           $ffmpeg = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
-          & $ffmpeg -hide_banner -L 2>&1 | Out-File ".\delta-licenses\FFmpeg-LICENSE-INFO.txt" -Encoding utf8
-          & $ffmpeg -buildconf 2>&1 | Out-File ".\delta-licenses\FFmpeg-BUILD-INFO.txt" -Encoding utf8
+          & $ffmpeg -hide_banner -L 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-LICENSE-INFO.txt" -Encoding utf8
+          & $ffmpeg -buildconf 2>&1 | Out-File ".\dist\Live2Motion\FFmpeg-BUILD-INFO.txt" -Encoding utf8
           $uhdr = ".\build\ultrahdr\_deps\libultrahdr-src"
           New-Item -ItemType Directory -Force "$lic\libultrahdr\adobe-hdr-gain-map-license" | Out-Null
           Copy-Item "$uhdr\LICENSE", "$uhdr\LICENSE-APACHE", "$uhdr\LICENSE-MIT" "$lic\libultrahdr"
           Copy-Item "$uhdr\adobe-hdr-gain-map-license\NOTICE" "$lic\libultrahdr\adobe-hdr-gain-map-license\"
           python packaging/collect_licenses.py $lic
           if ($LASTEXITCODE -ne 0) { throw "Licence collection failed." }
-          Copy-Item README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md ".\delta-licenses\"
+          Copy-Item README.md, CHANGELOG.md, LICENSE, THIRD_PARTY_NOTICES.md ".\dist\Live2Motion\"
 
       - name: Stage delta files
         shell: pwsh
@@ -101,17 +103,17 @@ jobs:
           $short = "$env:GITHUB_SHA".Substring(0, 7)
           $label = "$env:DELTA_BASE_VERSION-delta.$env:GITHUB_RUN_NUMBER+$short"
           New-Item -ItemType Directory -Force ".\delta" | Out-Null
-          Copy-Item ".\dist\Live2Motion-delta.exe" ".\delta\Live2Motion-delta.exe"
-          Compress-Archive -Path ".\delta-licenses\*" -DestinationPath ".\delta\Live2Motion-delta-licenses.zip" -CompressionLevel Optimal
+          $zip = "Live2Motion-delta-$env:DELTA_BASE_VERSION.$env:GITHUB_RUN_NUMBER.zip"
+          Compress-Archive -Path ".\dist\Live2Motion\*" -DestinationPath ".\delta\$zip" -CompressionLevel Optimal
           @(
-            "Live2Motion $label (one-file test build, not a release)"
+            "Live2Motion $label (portable test build, not a release)"
             "Commit: $env:GITHUB_SHA"
             "Run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             ""
-            "Live2Motion-delta.exe runs by itself. It unpacks to a temp folder on each launch, so the first window takes a few seconds."
-            "Live2Motion-delta-licenses.zip holds the licence texts and notices for FFmpeg, pillow-heif, Pillow, numpy, PyInstaller and libultrahdr, and must be shared alongside the exe."
+            "Extract the whole ZIP to a new folder, then run Live2Motion.exe from it."
+            "The licences folder and notices inside the ZIP must stay with it when shared."
             ""
-            "SHA-256: $((Get-FileHash .\delta\Live2Motion-delta.exe -Algorithm SHA256).Hash)"
+            "SHA-256 of ${zip}: $((Get-FileHash ".\delta\$zip" -Algorithm SHA256).Hash)"
           ) | Out-File ".\delta\DELTA-BUILD-INFO.txt" -Encoding utf8
           "DELTA_LABEL=$label" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           "DELTA_TAG=delta-$env:DELTA_BASE_VERSION.$env:GITHUB_RUN_NUMBER" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
@@ -120,7 +122,7 @@ jobs:
       - name: Upload delta artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Live2Motion-Windows-x64-${{ env.DELTA_LABEL }}-onefile
+          name: Live2Motion-Windows-x64-${{ env.DELTA_LABEL }}-portable
           path: delta/*
           if-no-files-found: error
           retention-days: 14
@@ -134,16 +136,13 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            **Delta test build. Not a beta release.** For testing the single-file executable only.
+            **Test build. Not a release.**
 
-            - `Live2Motion-delta.exe` runs by itself, no install or extra folder needed. It unpacks itself on each launch, so the window takes a few seconds to appear. Windows SmartScreen may warn because the exe is not signed.
-            - `Live2Motion-delta-licenses.zip` holds the third-party licence texts and notices (FFmpeg, pillow-heif, Pillow, numpy, PyInstaller, libultrahdr) and is distributed with the exe.
-            - `DELTA-BUILD-INFO.txt` lists the commit and the exe's SHA-256.
+            Download the `Live2Motion-delta` ZIP, extract it to a new folder and run `Live2Motion.exe`. Keep your original photos and convert into a new, empty folder. Windows SmartScreen may warn because the exe is not signed. Third-party licence texts and notices are inside the ZIP.
 
             Built from commit ${{ github.sha }}.
           files: |
-            delta/Live2Motion-delta.exe
-            delta/Live2Motion-delta-licenses.zip
+            delta/*.zip
             delta/DELTA-BUILD-INFO.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

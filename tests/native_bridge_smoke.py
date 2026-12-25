@@ -15,8 +15,9 @@ from PIL import Image, ImageCms
 
 from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
 from live2motion_motion_photo import (
-    verify_ultrahdr_motion_photo,
-    write_ultrahdr_motion_photo,
+    _gain_map_length,
+    verify_ultrahdr_hybrid_motion_photo,
+    write_ultrahdr_hybrid_motion_photo,
 )
 
 
@@ -85,17 +86,17 @@ def main() -> int:
             struct.pack(">I4s4s8s", 24, b"ftyp", b"mp42", b"\x00" * 8)
             + struct.pack(">I4s8s", 16, b"mdat", b"\x00" * 8)
         )
-        package = write_ultrahdr_motion_photo(
-            ultrahdr_path, video_path, output_path, presentation_timestamp_us=-1
+        package = write_ultrahdr_hybrid_motion_photo(
+            ultrahdr_path, video_path, output_path
         )
-        verification = verify_ultrahdr_motion_photo(output_path.read_bytes())
-        if verification["item_semantics"] != ["Primary", "GainMap", "MotionPhoto"]:
-            raise RuntimeError("Motion Photo item sequence is invalid")
-        if not verification["video_terminal"]:
-            raise RuntimeError("Motion Photo video is not terminal")
+        # Raises unless the item order, offsets and Samsung data are right.
+        verify_ultrahdr_hybrid_motion_photo(output_path.read_bytes())
+        gain_bytes = _gain_map_length(image_bytes)
+        if f'Item:Length="{gain_bytes}"'.encode() not in output_path.read_bytes():
+            raise RuntimeError("Motion Photo does not declare the gain map's real length")
 
         print(
-            "OK native Ultra HDR encode + Motion Photo 1.0 package; "
+            "OK native Ultra HDR encode + Motion Photo package; "
             f"encoder={encoded['native_stdout']}; output_bytes={package['output_bytes']}"
         )
     return 0

@@ -15,6 +15,38 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile Python files
-        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py
+        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py live2motion_window.py live2motion_wall.py live2motion_previews.py
       - name: Run unit tests
         run: python -m unittest discover -s tests -p 'test_*.py' -v
+
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Use the app window on made-up photos, and take pictures
+        run: python packaging/capture_gui.py window
+      - name: Build the packaged app
+        run: |
+          python -m pip install pyinstaller
+          python -m PyInstaller --noconfirm Live2Motion.spec
+      - name: Check the packaged app, and how fast its window opens
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path ".\dist\Live2Motion\Live2Motion.exe").Path
+          $p = Start-Process -FilePath $exe -ArgumentList "--l2m-self-test" -PassThru -Wait
+          Get-Content "$env:TEMP\Live2Motion-self-test.log" | Select-Object -First 20
+          if ($p.ExitCode -ne 0) { throw "Packaged self-test failed." }
+          python packaging/smoke_onefile_convert.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "Packaged conversion failed." }
+          ./packaging/measure_startup.ps1 -Exe $exe -MaxSeconds 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-window
+          path: window/*.png
+          retention-days: 14

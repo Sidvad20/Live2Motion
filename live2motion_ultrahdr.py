@@ -43,7 +43,7 @@ def find_bridge(explicit: str | Path | None = None) -> Path | None:
 
 
 def _validate_reconstruction_assets(
-    base_jpeg: Path, hdr_raw: Path, metadata_path: Path
+    base_jpeg: Path, hdr_raw: Path | memoryview, metadata_path: Path
 ) -> dict[str, Any]:
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -83,7 +83,11 @@ def _validate_reconstruction_assets(
 
     if not base_jpeg.is_file() or base_jpeg.stat().st_size < 1024:
         raise ValueError("SDR base JPEG is missing or unexpectedly small")
-    if not hdr_raw.is_file() or hdr_raw.stat().st_size != expected_bytes:
+    if isinstance(hdr_raw, memoryview):
+        raw_size = hdr_raw.nbytes
+    else:
+        raw_size = hdr_raw.stat().st_size if hdr_raw.is_file() else -1
+    if raw_size != expected_bytes:
         raise ValueError("Linear HDR raw input is missing or has an invalid size")
 
     try:
@@ -117,7 +121,7 @@ def _validate_reconstruction_assets(
 
 def encode_ultrahdr_from_reconstruction(
     base_jpeg: str | Path,
-    hdr_raw: str | Path,
+    hdr_raw: Any,
     metadata_json: str | Path,
     output_jpeg: str | Path,
     *,
@@ -128,10 +132,13 @@ def encode_ultrahdr_from_reconstruction(
 
     The bridge uses libultrahdr API-3 (raw linear HDR + compressed SDR base).
     It is an image encoder only; Motion Photo packaging happens separately.
+
+    hdr_raw is the path of a raw file, or the pixels themselves as a contiguous
+    buffer, which are then piped to the bridge without touching the disk.
     """
-    base, raw, metadata_file, output = map(
-        Path, (base_jpeg, hdr_raw, metadata_json, output_jpeg)
-    )
+    base, metadata_file, output = map(Path, (base_jpeg, metadata_json, output_jpeg))
+    in_memory = not isinstance(hdr_raw, (str, Path))
+    raw = memoryview(hdr_raw).cast("B") if in_memory else Path(hdr_raw)
     if output.exists():
         raise FileExistsError(f"Refusing to overwrite existing Ultra HDR output: {output}")
     details = _validate_reconstruction_assets(base, raw, metadata_file)
@@ -145,7 +152,7 @@ def encode_ultrahdr_from_reconstruction(
     command = [
         str(bridge),
         "--base", str(base),
-        "--hdr-raw", str(raw),
+        "--hdr-raw", "-" if in_memory else str(raw),
         "--width", str(details["width"]),
         "--height", str(details["height"]),
         "--gamut", details["gamut"],
@@ -156,8 +163,8 @@ def encode_ultrahdr_from_reconstruction(
     try:
         completed = subprocess.run(
             command,
+            input=raw if in_memory else None,
             capture_output=True,
-            text=True,
             timeout=timeout_seconds,
             check=False,
             **no_window,
@@ -167,8 +174,12 @@ def encode_ultrahdr_from_reconstruction(
     except OSError as exc:
         raise RuntimeError(f"Could not launch the Ultra HDR native bridge: {exc}") from exc
 
+    stdout, stderr = (
+        (text or b"").decode("utf-8", "replace").strip()
+        for text in (completed.stdout, completed.stderr)
+    )
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "unknown native encoder error").strip()
+        detail = stderr or stdout or "unknown native encoder error"
         raise RuntimeError(f"Ultra HDR encoder failed: {detail[-2000:]}")
     if not output.is_file() or output.stat().st_size < 1024:
         raise RuntimeError("Native encoder returned success but did not create a valid-sized output")
@@ -185,7 +196,7 @@ def encode_ultrahdr_from_reconstruction(
         "height": details["height"],
         "headroom": details["headroom"],
         "color_gamut": details["gamut"],
-        "native_stdout": (completed.stdout or "").strip(),
+        "native_stdout": stdout,
         "iso_21496_1_requested": True,
         "xmp_gainmap_metadata_requested": True,
         "motion_photo_packaged": False,

@@ -23,6 +23,8 @@ NS_CONTAINER = "http://ns.google.com/photos/1.0/container/"
 NS_ITEM = "http://ns.google.com/photos/1.0/container/item/"
 NS_HDRGM = "http://ns.adobe.com/hdr-gain-map/1.0/"
 MAX_XMP_APP1 = 65533
+# Precedes the MP4 inside Samsung's MotionPhoto_Data record.
+SEF_RECORD_HEADER = struct.pack("<HHI", 0, 0x0A30, 16) + b"MotionPhoto_Data"
 
 ET.register_namespace("x", NS_X)
 ET.register_namespace("rdf", NS_RDF)
@@ -119,12 +121,174 @@ def _has_ultrahdr_evidence(segments: list[tuple[int, bytes, bytes]], xmp: bytes)
     return has_mpf and has_gainmap_metadata
 
 
+def _gain_map_length(ultrahdr_jpeg: bytes) -> int:
+    """Byte length of the gain-map JPEG, from the MPF index and checked in place."""
+    segments, _tail = _jpeg_segments(ultrahdr_jpeg)
+    base = pos = 2
+    for marker, full, payload in segments:
+        if marker == 0xE2 and payload.startswith(b"MPF\x00"):
+            base = pos + len(full) - len(payload) + 4
+            break
+        pos += len(full)
+    else:
+        raise ValueError("Ultra HDR JPEG has no MPF index")
+    order = {b"II*\x00": "<", b"MM\x00*": ">"}.get(ultrahdr_jpeg[base:base + 4])
+    if order is None:
+        raise ValueError("Ultra HDR JPEG has an unreadable MPF index")
+    try:
+        ifd = base + struct.unpack_from(order + "I", ultrahdr_jpeg, base + 4)[0]
+        count = struct.unpack_from(order + "H", ultrahdr_jpeg, ifd)[0]
+        entries = None
+        for index in range(count):
+            tag, _type, size, value = struct.unpack_from(
+                order + "HHII", ultrahdr_jpeg, ifd + 2 + index * 12
+            )
+            if tag == 0xB002 and size >= 32:
+                entries = base + value
+        if entries is None:
+            raise ValueError("MPF index does not list a gain-map image")
+        _attr, length, offset = struct.unpack_from(order + "III", ultrahdr_jpeg, entries + 16)
+    except struct.error as exc:
+        raise ValueError("Ultra HDR JPEG has a truncated MPF index") from exc
+    start = base + offset
+    if (ultrahdr_jpeg[start:start + 2] != b"\xff\xd8"
+            or start + length != len(ultrahdr_jpeg)
+            or not ultrahdr_jpeg.endswith(b"\xff\xd9")):
+        raise ValueError("MPF index does not point at a gain map that ends the Ultra HDR JPEG")
+    return length
+
+
+def _hdr_motion_xmp(
+    items: list[tuple[str, str, int, int]],
+    presentation_timestamp_us: int,
+    micro_video_offset: int | None = None,
+) -> bytes:
+    """Write the XMP packet of an Ultra HDR Motion Photo.
+
+    Google Photos on a Galaxy S23 Ultra played motion and showed HDR for a file
+    written exactly like this, but only HDR for our earlier variants, so keep
+    the prefixes, attribute style and explicit padding as they are.
+    """
+    if presentation_timestamp_us < -1:
+        raise ValueError("Presentation timestamp must be -1 or a non-negative microsecond value")
+    camera = {
+        "MotionPhoto": 1,
+        "MotionPhotoVersion": 1,
+        "MotionPhotoPresentationTimestampUs": presentation_timestamp_us,
+    }
+    if micro_video_offset is not None:
+        camera.update({
+            "MicroVideo": 1,
+            "MicroVideoVersion": 1,
+            "MicroVideoOffset": micro_video_offset,
+            "MicroVideoPresentationTimestampUs": presentation_timestamp_us,
+        })
+    attributes = " ".join(f'GCamera:{name}="{value}"' for name, value in camera.items())
+    entries = "".join(
+        '<rdf:li rdf:parseType="Resource">'
+        f'<Container:Item Item:Mime="{mime}" Item:Semantic="{semantic}" '
+        f'Item:Length="{length}" Item:Padding="{padding}"/></rdf:li>'
+        for mime, semantic, length, padding in items
+    )
+    return (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        f'<x:xmpmeta xmlns:x="{NS_X}" x:xmptk="Adobe XMP Core 5.1.0-jc003">'
+        f'<rdf:RDF xmlns:rdf="{NS_RDF}"><rdf:Description rdf:about="" '
+        f'xmlns:GCamera="{NS_CAMERA}" xmlns:Container="{NS_CONTAINER}" '
+        f'xmlns:Item="{NS_ITEM}" xmlns:hdrgm="{NS_HDRGM}" '
+        f'{attributes} hdrgm:Version="1.0">'
+        f"<Container:Directory><rdf:Seq>{entries}</rdf:Seq></Container:Directory>"
+        "</rdf:Description></rdf:RDF></x:xmpmeta>"
+        '<?xpacket end="w"?>'
+    ).encode("utf-8")
+
+
+def _exif_for_galleries(exif_payload: bytes, *, keep_make: bool) -> bytes:
+    """Return an EXIF segment without the tags that stop motion in Samsung Gallery.
+
+    Seen on a Galaxy S23 Ultra: a photo naming Apple as the maker played there
+    only when it also carried Samsung's own motion data. Apple's MakerNote always
+    goes, because no HDR photo with it has been seen to play in Google Photos.
+    Everything else stays.
+    """
+    from PIL import Image
+
+    original = b"\xff\xe1" + struct.pack(">H", len(exif_payload) + 2) + exif_payload
+    exif = Image.Exif()
+    try:
+        exif.load(exif_payload)
+        details = exif.get_ifd(0x8769)
+        exif.get_ifd(0x8825)  # load the location, so it is written back
+        make = str(exif.get(0x010F, "")).strip("\x00 ")
+        note = details.get(0x927C)
+        if make != "Apple" and not (isinstance(note, bytes) and note.startswith(b"Apple iOS\x00")):
+            return original
+        details.pop(0x927C, None)
+        if not keep_make:
+            exif.pop(0x010F, None)
+            details.pop(0xA433, None)  # LensMake
+        payload = b"Exif\x00\x00" + exif.tobytes().removeprefix(b"Exif\x00\x00")
+        return b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    except Exception:
+        return original
+
+
+def _rebuild_ultrahdr(ultrahdr_jpeg: bytes, make_xmp, *, keep_make: bool) -> bytes:
+    """Swap in motion XMP and a fresh MPF index, leaving both images' data as is.
+
+    make_xmp receives the gain map's length and returns the XMP packet.
+    """
+    segments, tail = _jpeg_segments(ultrahdr_jpeg)
+    try:
+        _index, old_xmp = _find_xmp_payload(segments)
+    except ValueError as exc:
+        raise ValueError(
+            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
+        ) from exc
+    if not _has_ultrahdr_evidence(segments, old_xmp):
+        raise ValueError(
+            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
+        )
+    gain_length = _gain_map_length(ultrahdr_jpeg)
+
+    leading, applications, others = [], [], []
+    for marker, full, payload in segments:
+        if payload.startswith((XMP_NS, b"MPF\x00")):
+            continue
+        if marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
+            leading.append(_exif_for_galleries(payload, keep_make=keep_make))
+        elif marker == 0xE0:
+            leading.append(full)
+        elif 0xE0 < marker <= 0xEF:
+            applications.append(full)
+        else:
+            others.append(full)
+
+    head = b"\xff\xd8" + b"".join([*leading, _make_app1(make_xmp(gain_length)), *applications])
+    rest = b"".join(others) + tail
+    index_size = 82  # header, three entries, next-IFD pointer, two image records
+    mpf_header = b"\xff\xe2" + struct.pack(">H", 2 + 4 + index_size) + b"MPF\x00"
+    gain_start = len(head) + len(mpf_header) + index_size + len(rest) - gain_length
+    index = (
+        b"MM\x00*" + struct.pack(">IH", 8, 3)
+        + struct.pack(">HHI4s", 0xB000, 7, 4, b"0100")
+        + struct.pack(">HHII", 0xB001, 4, 1, 2)
+        + struct.pack(">HHII", 0xB002, 7, 32, 50)
+        + struct.pack(">I", 0)
+        + struct.pack(">IIIHH", 0x030000, gain_start, 0, 0, 0)
+        # Offsets count from the index's own header, not the file.
+        + struct.pack(">IIIHH", 0, gain_length, gain_start - len(head) - len(mpf_header), 0, 0)
+    )
+    rebuilt = head + mpf_header + index + rest
+    if len(index) != index_size or _gain_map_length(rebuilt) != gain_length:
+        raise ValueError("Rebuilt MPF index does not locate the gain map")
+    return rebuilt
+
+
 def _motion_xmp_packet(
     existing_xmp: bytes | None,
     video_length: int,
     presentation_timestamp_us: int,
-    *,
-    include_gain_map: bool = True,
 ) -> bytes:
     if video_length <= 0:
         raise ValueError("Motion Photo video length must be positive")
@@ -168,19 +332,15 @@ def _motion_xmp_packet(
 
     directory = ET.SubElement(description, _q(NS_CONTAINER, "Directory"))
     sequence = ET.SubElement(directory, _q(NS_RDF, "Seq"))
-
-    def add_item(mime: str, semantic: str, length: int) -> None:
+    for mime, semantic, length in (
+        ("image/jpeg", "Primary", 0), ("video/mp4", "MotionPhoto", video_length)
+    ):
         li = ET.SubElement(sequence, _q(NS_RDF, "li"))
         li.set(_q(NS_RDF, "parseType"), "Resource")
         item = ET.SubElement(li, _q(NS_CONTAINER, "Item"))
         item.set(_q(NS_ITEM, "Mime"), mime)
         item.set(_q(NS_ITEM, "Semantic"), semantic)
         item.set(_q(NS_ITEM, "Length"), str(length))
-
-    add_item("image/jpeg", "Primary", 0)
-    if include_gain_map:
-        add_item("image/jpeg", "GainMap", 0)
-    add_item("video/mp4", "MotionPhoto", video_length)
 
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=False)
     return (
@@ -227,13 +387,13 @@ def _merge_sdr_motion_xmp(
     old_xmp = xmp_matches[0][1] if xmp_matches else None
     try:
         new_xmp = _motion_xmp_packet(
-            old_xmp, video_length, presentation_timestamp_us, include_gain_map=False
+            old_xmp, video_length, presentation_timestamp_us
         )
     except ValueError:
         # A malformed old XMP packet must not prevent an otherwise decodable
         # SDR image from being converted. Replace only that packet.
         new_xmp = _motion_xmp_packet(
-            None, video_length, presentation_timestamp_us, include_gain_map=False
+            None, video_length, presentation_timestamp_us
         )
     new_app1 = _make_app1(new_xmp)
 
@@ -254,33 +414,11 @@ def _merge_sdr_motion_xmp(
 
 def _merge_motion_xmp(ultrahdr_jpeg: bytes, video_length: int,
                       presentation_timestamp_us: int) -> bytes:
-    segments, tail = _jpeg_segments(ultrahdr_jpeg)
-    has_mpf = any(
-        marker == 0xE2 and payload.startswith(b"MPF\x00")
-        for marker, _full, payload in segments
-    )
-    if not has_mpf:
-        raise ValueError(
-            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
-        )
-    try:
-        xmp_index, old_xmp = _find_xmp_payload(segments)
-    except ValueError as exc:
-        raise ValueError(
-            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
-        ) from exc
-    if not _has_ultrahdr_evidence(segments, old_xmp):
-        raise ValueError(
-            "Primary JPEG does not contain both MPF and Ultra HDR gain-map XMP evidence"
-        )
-    new_xmp = _motion_xmp_packet(old_xmp, video_length, presentation_timestamp_us)
-    new_segments = []
-    for index, (_marker, full, _payload) in enumerate(segments):
-        if index == xmp_index:
-            new_segments.append(_make_app1(new_xmp))
-        else:
-            new_segments.append(full)
-    return b"\xff\xd8" + b"".join(new_segments) + tail
+    return _rebuild_ultrahdr(ultrahdr_jpeg, lambda gain_length: _hdr_motion_xmp([
+        ("image/jpeg", "Primary", 0, 0),
+        ("image/jpeg", "GainMap", gain_length, 0),
+        ("video/mp4", "MotionPhoto", video_length, 0),
+    ], presentation_timestamp_us), keep_make=False)
 
 
 def _parse_motion_xmp(data: bytes) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -314,6 +452,29 @@ def _parse_motion_xmp(data: bytes) -> tuple[dict[str, str], list[dict[str, str]]
     return camera, items
 
 
+def has_ultrahdr_image(data: bytes) -> bool:
+    """True when a finished Motion Photo carries an Ultra HDR gain map."""
+    try:
+        segments, _tail = _jpeg_segments(data)
+        _, xmp = _find_xmp_payload(segments)
+    except ValueError:
+        return False
+    return _has_ultrahdr_evidence(segments, xmp)
+
+
+def hdr_motion_plays(data: bytes) -> bool:
+    """True when an Ultra HDR Motion Photo has the form we now write.
+
+    Earlier versions embedded the iPhone's HEVC video, which Google Photos
+    showed as a still photo, or left out Samsung's motion data.
+    """
+    try:
+        result = verify_ultrahdr_hybrid_motion_photo(data)
+    except ValueError:
+        return False
+    return b"avc1" in data[result["video_start"]:]
+
+
 def verify_motion_photo(data: bytes) -> dict[str, Any]:
     """Validate a strict Google Motion Photo 1.0 SDR or Ultra HDR container."""
     segments, _tail = _jpeg_segments(data)
@@ -342,8 +503,8 @@ def verify_motion_photo(data: bytes) -> dict[str, Any]:
     has_gainmap = len(items) == 3
     has_ultrahdr = _has_ultrahdr_evidence(segments, xmp)
     if has_gainmap:
-        if items[1].get("Mime") != "image/jpeg" or items[1].get("Length") != "0":
-            raise ValueError("Ultra HDR GainMap item must share the primary JPEG container")
+        if items[1].get("Mime") != "image/jpeg":
+            raise ValueError("Ultra HDR GainMap item must be a JPEG")
         if not has_ultrahdr:
             raise ValueError("GainMap item is present but Ultra HDR MPF/XMP evidence is missing")
     elif has_ultrahdr:
@@ -363,6 +524,14 @@ def verify_motion_photo(data: bytes) -> dict[str, Any]:
         raise ValueError("MotionPhoto item length does not locate an MP4 ftyp box")
     if data[:2] != b"\xff\xd8" or data[video_start - 2:video_start] != b"\xff\xd9":
         raise ValueError("Primary JPEG must end immediately before the terminal MP4 item")
+    # Releases up to v1.5.4 wrote 0 here; keep recognising those files.
+    if has_gainmap and items[1].get("Length") != "0":
+        try:
+            gainmap_start = video_start - int(items[1]["Length"])
+        except (KeyError, ValueError) as exc:
+            raise ValueError("GainMap item length is invalid") from exc
+        if not 0 < gainmap_start < video_start or data[gainmap_start:gainmap_start + 2] != b"\xff\xd8":
+            raise ValueError("GainMap item length does not locate the gain-map JPEG")
 
     return {
         "valid": True,
@@ -385,86 +554,23 @@ def verify_ultrahdr_motion_photo(data: bytes) -> dict[str, Any]:
     return result
 
 
-def _hybrid_motion_xmp_packet(
-    existing_xmp: bytes, video_offset_from_eof: int, presentation_timestamp_us: int
-) -> bytes:
-    """Add Google legacy MicroVideo and Samsung MotionPhoto XMP to Ultra HDR XMP.
-
-    This is a cross-vendor compatibility profile, not strict Motion Photo 1.0:
-    Samsung's SEF directory follows the MP4, so the Google 1.0 terminal-item
-    Container:Directory cannot truthfully describe this physical layout.
-    """
-    if video_offset_from_eof <= 0:
-        raise ValueError("Google MicroVideoOffset must be positive")
-    if presentation_timestamp_us < -1:
-        raise ValueError("Presentation timestamp must be -1 or a non-negative microsecond value")
-    try:
-        root = ET.fromstring(existing_xmp)
-    except ET.ParseError as exc:
-        raise ValueError(f"Existing Ultra HDR XMP could not be parsed: {exc}") from exc
-
-    descriptions = list(root.iter(_q(NS_RDF, "Description")))
-    if descriptions:
-        description = descriptions[0]
-    else:
-        rdf = next(root.iter(_q(NS_RDF, "RDF")), None)
-        if rdf is None:
-            raise ValueError("Existing Ultra HDR XMP has no RDF metadata container")
-        description = ET.SubElement(rdf, _q(NS_RDF, "Description"))
-
-    # Samsung's native metadata plus Google Photos' widely used legacy fields.
-    # Namespace URI is identical regardless of the serialized XML prefix.
-    camera_values = {
-        "MotionPhoto": "1",
-        "MotionPhotoVersion": "1",
-        "MotionPhotoPresentationTimestampUs": str(presentation_timestamp_us),
-        "MicroVideo": "1",
-        "MicroVideoVersion": "1",
-        "MicroVideoOffset": str(video_offset_from_eof),
-        "MicroVideoPresentationTimestampUs": str(presentation_timestamp_us),
-    }
-    for key, value in camera_values.items():
-        description.set(_q(NS_CAMERA, key), value)
-
-    # A Google Motion Photo 1.0 directory would promise the video is terminal.
-    # Here Samsung's SEF footer follows it, so omit that incompatible directory.
-    for parent in root.iter():
-        for child in list(parent):
-            if child.tag == _q(NS_CONTAINER, "Directory"):
-                parent.remove(child)
-
-    xml = ET.tostring(root, encoding="utf-8", xml_declaration=False)
-    return (
-        b'<?xpacket begin="\xef\xbb\xbf" id="W5M0MpCehiHzreSzNTczkc9d"?>'
-        + xml
-        + b"<?xpacket end='w'?>"
-    )
-
-
 def _merge_hybrid_motion_xmp(
     ultrahdr_jpeg: bytes, video_offset_from_eof: int, presentation_timestamp_us: int
 ) -> bytes:
-    segments, tail = _jpeg_segments(ultrahdr_jpeg)
-    has_mpf = any(
-        marker == 0xE2 and payload.startswith(b"MPF\x00")
-        for marker, _full, payload in segments
-    )
-    if not has_mpf:
-        raise ValueError("Primary JPEG is missing Ultra HDR MPF gain-map evidence")
-    try:
-        xmp_index, old_xmp = _find_xmp_payload(segments)
-    except ValueError as exc:
-        raise ValueError("Primary JPEG is missing its standard Ultra HDR XMP packet") from exc
-    if not _has_ultrahdr_evidence(segments, old_xmp):
-        raise ValueError("Primary JPEG is missing Ultra HDR gain-map XMP evidence")
-    new_xmp = _hybrid_motion_xmp_packet(
-        old_xmp, video_offset_from_eof, presentation_timestamp_us
-    )
-    new_segments = [
-        _make_app1(new_xmp) if index == xmp_index else full
-        for index, (_marker, full, _payload) in enumerate(segments)
-    ]
-    return b"\xff\xd8" + b"".join(new_segments) + tail
+    """Add Google and Samsung motion metadata to an Ultra HDR JPEG.
+
+    This is a cross-vendor compatibility profile, not strict Motion Photo 1.0,
+    because Samsung's SEF directory follows the MP4. The video item therefore
+    runs to the end of the file, and the SEF record header before the MP4 is
+    declared as padding.
+    """
+    if video_offset_from_eof <= 0:
+        raise ValueError("Google MicroVideoOffset must be positive")
+    return _rebuild_ultrahdr(ultrahdr_jpeg, lambda gain_length: _hdr_motion_xmp([
+        ("image/jpeg", "Primary", 0, 0),
+        ("image/jpeg", "GainMap", gain_length, len(SEF_RECORD_HEADER)),
+        ("video/mp4", "MotionPhoto", video_offset_from_eof, 0),
+    ], presentation_timestamp_us, micro_video_offset=video_offset_from_eof), keep_make=True)
 
 
 def _build_samsung_sef_trailer(mp4: bytes) -> tuple[bytes, int]:
@@ -476,8 +582,7 @@ def _build_samsung_sef_trailer(mp4: bytes) -> tuple[bytes, int]:
     """
     if len(mp4) < 16 or mp4[4:8] != b"ftyp":
         raise ValueError("Samsung MotionPhoto_Data payload must be a valid MP4/ISO-BMFF stream")
-    name = b"MotionPhoto_Data"
-    record_header = struct.pack("<HHI", 0, 0x0A30, len(name)) + name
+    record_header = SEF_RECORD_HEADER
     record = record_header + mp4
     directory = (
         b"SEFH"
@@ -517,9 +622,6 @@ def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
     for key, expected in required.items():
         if camera.get(key) != expected:
             raise ValueError(f"Hybrid Camera:{key} metadata is missing or invalid")
-    if any(root.iter(_q(NS_CONTAINER, "Directory"))):
-        raise ValueError("Hybrid legacy profile must not contain a false terminal-video Container directory")
-
     try:
         video_offset = int(camera["MicroVideoOffset"])
     except (KeyError, ValueError) as exc:
@@ -551,8 +653,7 @@ def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
     if record_start < 2 or record_start + record_size != directory_start:
         raise ValueError("Samsung SEF MotionPhoto_Data record bounds are invalid")
     record = data[record_start:directory_start]
-    name = b"MotionPhoto_Data"
-    record_header = struct.pack("<HHI", 0, 0x0A30, len(name)) + name
+    record_header = SEF_RECORD_HEADER
     if not record.startswith(record_header) or len(record) != record_size:
         raise ValueError("Samsung MotionPhoto_Data record is malformed")
     mp4_start = record_start + len(record_header)
@@ -566,6 +667,20 @@ def verify_ultrahdr_hybrid_motion_photo(data: bytes) -> dict[str, Any]:
     expected_offset = mp4_length + directory_length + 8
     if video_offset != expected_offset:
         raise ValueError("Google MicroVideoOffset does not include the complete Samsung SEF footer")
+
+    _camera, items = _parse_motion_xmp(data)
+    if [item.get("Semantic") for item in items] != ["Primary", "GainMap", "MotionPhoto"]:
+        raise ValueError("Hybrid container directory must list Primary, GainMap, MotionPhoto")
+    if items[2].get("Length") != str(video_offset):
+        raise ValueError("Hybrid MotionPhoto item does not locate the embedded MP4")
+    try:
+        gainmap_start = record_start - int(items[1]["Length"])
+    except (KeyError, ValueError) as exc:
+        raise ValueError("Hybrid GainMap item length is invalid") from exc
+    if (not 0 < gainmap_start < record_start
+            or data[gainmap_start:gainmap_start + 2] != b"\xff\xd8"
+            or items[1].get("Padding") != str(len(record_header))):
+        raise ValueError("Hybrid GainMap item does not locate the gain-map JPEG")
     return {
         "valid": True,
         "profile": "hybrid_google_legacy_samsung_sef_ultrahdr",
@@ -598,9 +713,9 @@ def write_ultrahdr_hybrid_motion_photo(
     mp4_path: str | Path,
     output_path: str | Path,
     *,
-    presentation_timestamp_us: int = -1,
+    presentation_timestamp_us: int = 0,
 ) -> dict[str, Any]:
-    """Write one experimental Ultra HDR file with Google legacy + Samsung SEF support.
+    """Write one Ultra HDR file that plays in Google Photos and Samsung Gallery.
 
     The output keeps the Ultra HDR JPEG intact, adds Camera:MicroVideo legacy
     offset tags for Google Photos, then appends Samsung's MotionPhoto_Data and
@@ -609,8 +724,8 @@ def write_ultrahdr_hybrid_motion_photo(
     primary_path, video_path, output = map(Path, (ultrahdr_jpeg, mp4_path, output_path))
     if output.exists():
         raise FileExistsError(f"Refusing to overwrite existing hybrid Motion Photo: {output}")
-    if not output.name.upper().startswith("MV") or not output.stem.upper().endswith("MP"):
-        raise ValueError("Hybrid output filename must start with MV and end with MP.jpg")
+    if not output.stem.upper().endswith("MP"):
+        raise ValueError("Hybrid output filename must end with MP.jpg")
     if not primary_path.is_file() or primary_path.stat().st_size < 1024:
         raise ValueError("Ultra HDR primary JPEG is missing or unexpectedly small")
     if not video_path.is_file() or video_path.stat().st_size < 16:
@@ -670,7 +785,7 @@ def write_ultrahdr_motion_photo(
     mp4_path: str | Path,
     output_path: str | Path,
     *,
-    presentation_timestamp_us: int = -1,
+    presentation_timestamp_us: int = 0,
 ) -> dict[str, Any]:
     """Append a terminal MP4 to an Ultra HDR JPEG as a standards-based Motion Photo."""
     primary_path, video_path, output = map(
@@ -747,6 +862,13 @@ def write_sdr_motion_photo(
     video = video_path.read_bytes()
     if video[4:8] != b"ftyp":
         raise ValueError("Motion Photo video input is not an MP4/ISO-BMFF file")
+
+    segments, tail = _jpeg_segments(primary)
+    primary = b"\xff\xd8" + b"".join(
+        _exif_for_galleries(payload, keep_make=False)
+        if marker == 0xE1 and payload.startswith(b"Exif\x00\x00") else full
+        for marker, full, payload in segments
+    ) + tail
 
     assembled = _merge_sdr_motion_xmp(
         primary, len(video), presentation_timestamp_us

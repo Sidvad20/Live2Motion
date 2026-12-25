@@ -3,16 +3,22 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -116,7 +122,7 @@ Args ParseArgs(int argc, char** argv) {
   if (!(have_base && have_hdr && have_output && have_width && have_height &&
         have_gamut && have_headroom)) {
     throw std::invalid_argument(
-        "Required: --base JPEG --hdr-raw RGBA16F --width N --height N "
+        "Required: --base JPEG --hdr-raw RGBA16F|- --width N --height N "
         "--gamut DISPLAY_P3|BT_709 --headroom N --output JPEG");
   }
 
@@ -152,6 +158,42 @@ std::vector<std::uint8_t> ReadBytes(const fs::path& path, std::uint64_t max_byte
     throw std::runtime_error("Could not read input file: " + path.string());
   }
   return data;
+}
+
+// Reads the half-float pixels from a file, or from standard input when path is "-".
+std::unique_ptr<std::uint16_t[]> ReadHalfFloatPixels(const fs::path& path,
+                                                     std::uint64_t expected_bytes) {
+  const bool from_stdin = path == "-";
+  std::ifstream file;
+  if (from_stdin) {
+#if defined(_WIN32)
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) {
+      throw std::runtime_error("Could not switch standard input to binary mode");
+    }
+#endif
+  } else {
+    file.open(path, std::ios::binary);
+    if (!file) {
+      throw std::runtime_error("Could not open input file: " + path.string());
+    }
+  }
+
+  // Default-initialised on purpose: every byte is overwritten by the read.
+  const auto size = static_cast<std::size_t>(expected_bytes);
+  std::unique_ptr<std::uint16_t[]> pixels(new std::uint16_t[size / sizeof(std::uint16_t)]);
+  auto* bytes = reinterpret_cast<char*>(pixels.get());
+  bool exact = false;
+  if (from_stdin) {
+    exact = std::fread(bytes, 1, size, stdin) == size && std::fgetc(stdin) == EOF;
+  } else {
+    exact = file.read(bytes, static_cast<std::streamsize>(size)) &&
+            file.peek() == std::ifstream::traits_type::eof();
+  }
+  if (!exact) {
+    throw std::runtime_error(
+        "RGBA half-float input size does not match width × height × 8 bytes");
+  }
+  return pixels;
 }
 
 void Check(const char* operation, const uhdr_error_info_t& status) {
@@ -219,21 +261,13 @@ void Encode(const Args& args) {
     throw std::runtime_error("SDR base input is not a JPEG");
   }
 
-  auto raw_bytes = ReadBytes(args.hdr_raw, expected_raw_bytes);
-  if (raw_bytes.size() != expected_raw_bytes) {
-    throw std::runtime_error(
-        "RGBA half-float input size does not match width × height × 8 bytes");
-  }
+  // Windows x64 is little-endian, so the input's binary16 channel layout is read
+  // straight into the pixel buffer. A second copy would cost 8 bytes per pixel.
+  const auto hdr_pixels = ReadHalfFloatPixels(args.hdr_raw, expected_raw_bytes);
   if (fs::exists(args.output)) {
     throw std::runtime_error("Refusing to overwrite existing Ultra HDR output: " +
                              args.output.string());
   }
-
-  // Windows x64 is little-endian. Preserve the exact little-endian IEEE-754
-  // binary16 channel layout emitted by the Python reconstruction stage.
-  std::vector<std::uint16_t> hdr_pixels(
-      static_cast<std::size_t>(pixel_count) * 4U);
-  std::memcpy(hdr_pixels.data(), raw_bytes.data(), raw_bytes.size());
 
   uhdr_raw_image_t hdr_image{};
   hdr_image.fmt = UHDR_IMG_FMT_64bppRGBAHalfFloat;
@@ -242,7 +276,7 @@ void Encode(const Args& args) {
   hdr_image.range = UHDR_CR_FULL_RANGE;
   hdr_image.w = args.width;
   hdr_image.h = args.height;
-  hdr_image.planes[UHDR_PLANE_PACKED] = hdr_pixels.data();
+  hdr_image.planes[UHDR_PLANE_PACKED] = hdr_pixels.get();
   hdr_image.stride[UHDR_PLANE_PACKED] = args.width;
 
   uhdr_compressed_image_t sdr_image{};

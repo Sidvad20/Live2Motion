@@ -1,0 +1,139 @@
+"""Use the real app window on made-up Live Photos, and save pictures of each step.
+
+Usage: python packaging/capture_gui.py OUTPUT_FOLDER [PHOTO_COUNT]
+
+Fails if a step does not happen or a button is cut off. Runs with a throwaway
+home folder, so it never touches saved settings.
+"""
+import os
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "packaging")]
+
+
+def main():
+    out = Path(sys.argv[1])
+    count = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        os.environ["HOME"] = os.environ["USERPROFILE"] = temp
+        import demo_photos
+        from live2motion import find_ffmpeg
+        photos = Path(temp) / "Summer 2026"
+        demo_photos.make(photos, count, find_ffmpeg(), broken=(count - 1,))
+        (photos / "IMG_9999.JPG").write_bytes((photos / "IMG_0001.JPG").read_bytes())
+        run(out, photos, count)
+
+
+def run(out, photos, count):
+    from PIL import ImageGrab
+    begun = time.monotonic()
+    from live2motion_window import App
+    app = App("v0-test")
+    app.update()
+    print(f"window open after {time.monotonic() - begun:.2f} s, scale {app.scale:.2f}")
+    app.attributes("-topmost", True)
+    app.geometry("+0+0")
+    errors = []
+
+    def fail(kind, error, trace):
+        """Tk only prints callback errors, which would leave the window open forever."""
+        errors.append(error)
+        traceback.print_exception(kind, error, trace)
+        app.destroy()
+
+    app.report_callback_exception = fail
+
+    def grab(name):
+        app.update_idletasks()
+        x, y, w, h = app.winfo_rootx(), app.winfo_rooty(), app.winfo_width(), app.winfo_height()
+        ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(out / f"{name}.png")
+        for button in (app.main_btn, app.cancel_btn, app.empty_btn):
+            if button.winfo_ismapped():
+                assert button.winfo_rooty() + button.winfo_height() <= y + h, f"{name}: {button['text']} is cut off"
+        print(f"{name}: {app.headline['text']} | {app.detail['text']}")
+
+    def until(what, test, seconds=60):
+        """Wait inside the running window, so that it keeps working meanwhile."""
+        limit = time.monotonic() + seconds
+        while not test():
+            assert time.monotonic() < limit, f"gave up waiting for: {what}"
+            yield 50
+
+    def steps():
+        yield 600
+        assert app.state_name == "empty"
+        grab("1-start")
+        app._dropped(app.tk.call("list", str(photos / "IMG_0001.JPG")))
+        yield from until("photos found", lambda: app.state_name == "ready")
+        yield from until("thumbnails", lambda: all(app.wall.shown[i].thumb for i in app.wall._visible()))
+        assert app.main_btn["text"] == f"Convert {count} photos", app.main_btn["text"]
+        yield 300
+        grab("2-ready")
+        app.wall._point(type("Pointer", (), {"x": app.wall.left + 20, "y": 20}))
+        yield from until("photo playing", lambda: app.wall.clip and len(app.wall.clip.frames) > 5)
+        app.wall._point(None)
+        app.toggle_options()
+        yield 300
+        grab("3-options")
+        app.geometry(f"{app.px(820)}x{app.px(560)}")
+        yield 700
+        app.toggle_options()
+        yield 300
+        grab("4-smallest")
+        app.geometry(f"{min(app.px(1120), app.winfo_screenwidth())}x{min(app.px(780), app.winfo_screenheight() - 80)}")
+        yield 700
+        app.start()
+        yield from until("some photos done", lambda: len(app.results) >= count * .4)
+        grab("5-converting")
+        yield from until("finish", lambda: app.state_name == "finished", 120)
+        yield 400
+        grab("6-finish-sweep")
+        yield 1500
+        grab("7-finished")
+        assert app.headline["text"] == f"{count - 1} photos converted", app.headline["text"]
+        app.toggle_problems()
+        assert len(app.wall.shown) == 1
+        app.wall._open(0)
+        yield 900
+        grab("8-problem")
+        app.viewer.close()
+        app.toggle_problems()
+        yield 300
+        app.wall._open(0)
+        yield from until("viewer playing", lambda: app.viewer.clip and len(app.viewer.clip.frames) > 5)
+        yield 1000
+        grab("9-viewer")
+        app.viewer.close()
+        app.open_folder(str(photos), app.output_path.get())
+        yield from until("same folder again", lambda: app.state_name == "ready")
+        assert app.main_btn["text"] == "Convert 1 photo", app.main_btn["text"]
+        yield 500
+        app.preserve_hdr.set(False)         # and once more without HDR, into a new folder
+        app.output_path.set(str(photos) + " SDR")
+        app.start()
+        yield from until("finish without HDR", lambda: app.state_name == "finished", 120)
+        assert app.detail["text"] == "1 could not be converted.", app.detail["text"]
+        app.on_close()
+
+    script = steps()
+
+    def advance():
+        wait = next(script, None)
+        if wait is not None:
+            app.after(wait, advance)
+
+    app.after(0, advance)
+    app.mainloop()
+    if errors:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()

@@ -6,11 +6,11 @@ Live2Motion pairs a still image (such as `.HEIC`, `.HEIF`, `.JPG`, or `.JPEG`) w
 
 ## Features
 
-- Windows desktop GUI with a Pantone-inspired, liquid-glass-inspired visual style
+- Windows app that shows your Live Photos moving, takes a dropped folder, and lights up each photo as it converts
 - Converts HEIC/HEIF Live Photo stills to JPEG
 - Writes a standards-based Google Motion Photo 1.0 JPEG by default, with the MP4 as the terminal item
-- Keeps SDR Motion Photo playback as the default; supported Ultra HDR preservation is an explicit opt-in
-- Offers Samsung Gallery SEF metadata as a secondary opt-in profile, since bytes after the MP4 may reduce Google Photos consistency
+- Keeps supported iPhone HDR as Ultra HDR: on by default in the app, `--preserve-hdr` on the command line
+- Adds Samsung Gallery motion data to HDR photos, and optionally to photos saved without HDR, where it may stop motion in Google Photos
 - Optional H.264 video re-encoding
 - Parallel batch processing
 - Verifies the finished Motion Photo before archiving the source pair
@@ -37,7 +37,7 @@ Choose an output **root** folder. Live2Motion creates this structure inside it:
 └── unpaired.txt            # Created when files are unmatched or a conversion/archive fails
 ```
 
-Archiving is off by default, so originals stay in the source folder. Turn on **Archive originals only after verified conversion** in the GUI, or pass `--archive-originals` on the command line, to move successful pairs into `Original_Pairs`. When archiving is on, both original files are copied to a temporary staging location and checked before the source copies are removed. If conversion fails, the pair stays untouched in the source folder. If archiving fails, the Motion Photo remains safe and the originals are retained wherever possible with the problem recorded in the report.
+Archiving is off by default, so originals stay in the source folder. Turn on **Move originals when done** under **Options** in the GUI, or pass `--archive-originals` on the command line, to move successful pairs into `Original_Pairs`. When archiving is on, both original files are copied to a temporary staging location and checked before the source copies are removed. If conversion fails, the pair stays untouched in the source folder. If archiving fails, the Motion Photo remains safe and the originals are retained wherever possible with the problem recorded in the report.
 
 Unmatched photos and videos are never moved. They remain in the source folder and are listed in `unpaired.txt` and the manifest/report.
 
@@ -84,9 +84,12 @@ The portable package includes its Python runtime, HEIC support, and FFmpeg. No s
 python live2motion_gui.py
 ```
 
-Choose the folder containing your iPhone Live Photo pairs. The GUI suggests a sibling output root named `<source-folder>_MotionPhotos`. The output root contains separate `Motion_Photos` and `Original_Pairs` folders. Review the destination and archive preference before starting.
+1. Drop your iPhone photos folder on the window, or press **Choose folder**. Your Live Photos appear; point at one to play it. The results go into a folder next to yours, named `<source-folder>_MotionPhotos`, unless you pick another in **Options**.
+2. Press **Convert**. Photos light up as each one is done. When it finishes, **Open converted photos** shows the results.
 
-Use **Dry run** to scan the source and create/update the reports without converting or moving source files. Leave the archive preference off to keep all originals in the source folder.
+**Keep HDR** is on by default. Photos without HDR, or whose HDR can't be kept, are saved as normal Motion Photos. Click a photo to see what happened to it.
+
+**Options** holds the settings most people can leave alone: where to save, and moving originals into `Original_Pairs` after they convert.
 
 ## Command-line usage
 
@@ -100,7 +103,7 @@ python live2motion.py "D:\Photos\iPhoneExport" -o "D:\Photos\Live2Motion_Output"
 | `-j N` | Number of parallel workers |
 | `--flat` | Write generated Motion Photos in one folder instead of mirroring source subfolders |
 | `--prefix TEXT` | Add a prefix to generated filenames |
-| `--samsung` | Add the optional Samsung Gallery SEF trailer (secondary compatibility; may affect Google Photos recognition) |
+| `--samsung` | Add Samsung Gallery motion data to photos saved without HDR (may stop motion in Google Photos). HDR photos always have it |
 | `--preserve-hdr` | Try supported Ultra HDR preservation; disabled by default so standard SDR Motion Photo playback stays the priority |
 | `--h264` | Re-encode video to H.264 for compatibility |
 | `--archive-originals` | Move original pairs into `Original_Pairs` after the Motion Photo passes verification; off by default, so originals stay in the source folder |
@@ -128,14 +131,14 @@ Edited or renamed exports are paired by their actual filename stem. Files withou
 - Failed and unmatched source files remain in the source folder.
 - Existing output/archive files are not silently overwritten; conflicting names receive a numeric suffix.
 - Test a small batch before converting a large library.
-- Google Photos Motion Photo 1.0 SDR output is the primary compatibility target. Samsung SEF and Ultra HDR are opt-in profiles and require separate real-device validation.
+- Google Photos is the primary compatibility target. HDR photos have been checked only on a Galaxy S23 Ultra, so try a few on your phone before converting a large library.
 - Gallery compatibility can vary by Android device and app version; verify a few results on your phone first.
 - This project is not affiliated with Apple, Google, or Samsung.
 
 ## Development checks
 
 ```powershell
-python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py
+python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_window.py live2motion_wall.py live2motion_previews.py
 python -m unittest discover -s tests -v
 ```
 
