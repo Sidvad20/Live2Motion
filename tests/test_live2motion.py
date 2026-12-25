@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -249,6 +250,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
 
             with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
                  mock.patch.object(l2m, "mov_to_mp4", return_value=fake_mp4) as remux, \
+                 mock.patch.object(l2m, "mov_to_hdr_photo_mp4") as to_h264, \
                  mock.patch("live2motion_apple_hdr.reconstruct_apple_hdr_linear_rgba16f",
                             side_effect=fake_reconstruct), \
                  mock.patch("live2motion_ultrahdr.encode_ultrahdr_from_reconstruction",
@@ -262,7 +264,8 @@ class HdrConversionIntegrationTests(unittest.TestCase):
             self.assertEqual(result, expected_output)
             self.assertTrue(result.is_file())
             remux.assert_called_once_with(mov, False)
-            writer.assert_called_once()
+            to_h264.assert_called_once()
+            self.assertEqual(writer.call_args.args[1], to_h264.call_args.args[1])
 
     def test_opt_in_hdr_and_samsung_profile_uses_hybrid_writer(self):
         from types import SimpleNamespace
@@ -302,6 +305,7 @@ class HdrConversionIntegrationTests(unittest.TestCase):
 
             with mock.patch("live2motion_hdr.probe_image", return_value=detected), \
                  mock.patch.object(l2m, "mov_to_mp4", return_value=fake_mp4), \
+                 mock.patch.object(l2m, "mov_to_hdr_photo_mp4"), \
                  mock.patch("live2motion_apple_hdr.reconstruct_apple_hdr_linear_rgba16f",
                             side_effect=fake_reconstruct), \
                  mock.patch("live2motion_ultrahdr.encode_ultrahdr_from_reconstruction",
@@ -412,24 +416,32 @@ class HdrRerunTests(unittest.TestCase):
         self.run_workflow(self.base, "--preserve-hdr")
         self.assertEqual(len(list(self.motion.iterdir())), 2)
 
-    def test_samsung_hdr_file_google_photos_cannot_play_is_converted_again(self):
-        from live2motion_motion_photo import write_ultrahdr_hybrid_motion_photo
+    def test_hdr_file_google_photos_cannot_play_is_converted_again_once(self):
+        from live2motion_motion_photo import (
+            write_ultrahdr_hybrid_motion_photo, write_ultrahdr_motion_photo,
+        )
         from test_live2motion_motion_photo import fake_ultrahdr_jpeg
 
-        image, clip = self.base / "u.jpg", self.base / "clip.mp4"
+        image, hevc, h264 = (self.base / n for n in ("u.jpg", "hevc.mp4", "h264.mp4"))
         image.write_bytes(fake_ultrahdr_jpeg())
-        clip.write_bytes(simple_mp4())
+        hevc.write_bytes(simple_mp4() + b"hvc1")
+        h264.write_bytes(simple_mp4() + b"avc1")
+        self.sdr.unlink()
+        for write, name, redone, flags in (
+            (write_ultrahdr_motion_photo, "IMG_1MP.jpg", "IMG_1_2MP.jpg", []),
+            (write_ultrahdr_hybrid_motion_photo, "MVIMG_IMG_1MP.jpg", "MVIMG_IMG_1_2MP.jpg", ["--samsung"]),
+        ):
+            with self.subTest(name=name):
+                def job(args):
+                    write(image, h264, args[2])
+                    return "OK", args[0], "", {
+                        "image_mode": "ULTRA_HDR", "hdr_requested": True, "hdr_detected": True,
+                    }
 
-        def job(args):
-            write_ultrahdr_hybrid_motion_photo(image, clip, args[2])
-            return "OK", args[0], "", {"image_mode": "ULTRA_HDR", "hdr_requested": True, "hdr_detected": True}
-
-        old = self.motion / "MVIMG_IMG_1MP.jpg"
-        write_ultrahdr_hybrid_motion_photo(image, clip, old)
-        old.write_bytes(old.read_bytes().replace(b"Container:Directory", b"Container:Undefined"))
-        self.run_workflow(self.base, "--preserve-hdr", "--samsung", job=job)
-        self.assertTrue((self.motion / "MVIMG_IMG_1_2MP.jpg").is_file())
-        self.run_workflow(self.base, "--preserve-hdr", "--samsung")
+                write(image, hevc, self.motion / name)
+                self.run_workflow(self.base, "--preserve-hdr", *flags, job=job)
+                self.assertTrue((self.motion / redone).is_file())
+                self.run_workflow(self.base, "--preserve-hdr", *flags)
 
     def test_photo_without_hdr_is_still_skipped(self):
         self.has_hdr = False
@@ -439,6 +451,55 @@ class HdrRerunTests(unittest.TestCase):
     def test_sdr_run_is_still_skipped(self):
         self.run_workflow(self.base)
         self.assertEqual(len(list(self.motion.iterdir())), 1)
+
+
+class HdrPhotoVideoTests(unittest.TestCase):
+    """Convert real clips, coded and tagged the way iPhones do it."""
+
+    def convert(self, source_filter, *video_options, audio=True):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        mov, mp4 = Path(temp.name) / "clip.mov", Path(temp.name) / "clip.mp4"
+        sound = ["-f", "lavfi", "-i", "sine=duration=0.4", "-c:a", "aac"] if audio else []
+        ffmpeg = l2m.find_ffmpeg()
+        subprocess.run([
+            ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi",
+            "-i", f"color=0x808080:size=1920x1440:rate=30:duration=0.4{source_filter}",
+            *sound, "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
+            "-x265-params", "log-level=error", *video_options, str(mov),
+        ], check=True)
+        l2m.mov_to_hdr_photo_mp4(mov, mp4)
+        described = subprocess.run(
+            [ffmpeg, "-hide_banner", "-i", str(mp4)], capture_output=True, text=True
+        ).stderr
+        gray = subprocess.run(
+            [ffmpeg, "-loglevel", "error", "-i", str(mp4), "-frames:v", "1",
+             "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            capture_output=True, check=True,
+        ).stdout[0]
+        self.assertRegex(described, r"Video: h264 \(High\).*yuv420p\(tv, bt709")
+        self.assertEqual("Audio: aac" in described, audio)
+        return described, gray
+
+    def test_display_p3_full_range_clip(self):
+        described, gray = self.convert(
+            ",format=yuvj420p", "-color_range", "pc", "-colorspace", "smpte170m",
+            "-color_primaries", "smpte432", "-color_trc", "bt709",
+        )
+        self.assertIn("1440x1080", described)
+        self.assertAlmostEqual(gray, 128, delta=6)
+
+    def test_hdr_clip_is_tone_mapped(self):
+        described, gray = self.convert(
+            ",format=yuv420p10le", "-color_range", "tv", "-colorspace", "bt2020nc",
+            "-color_primaries", "bt2020", "-color_trc", "arib-std-b67",
+        )
+        self.assertIn("1440x1080", described)
+        self.assertTrue(40 < gray < 230, gray)
+
+    def test_untagged_silent_portrait_clip(self):
+        described, _gray = self.convert(",transpose=1,format=yuv420p", audio=False)
+        self.assertIn("1080x1440", described)
 
 
 class WorkflowTests(unittest.TestCase):
