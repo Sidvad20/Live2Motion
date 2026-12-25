@@ -15,6 +15,7 @@ from PIL import Image, ImageCms
 
 from live2motion_ultrahdr import encode_ultrahdr_from_reconstruction
 from live2motion_motion_photo import (
+    _gain_map_length,
     verify_ultrahdr_motion_photo,
     write_ultrahdr_motion_photo,
 )
@@ -91,6 +92,9 @@ def main() -> int:
         verification = verify_ultrahdr_motion_photo(output_path.read_bytes())
         if verification["item_semantics"] != ["Primary", "GainMap", "MotionPhoto"]:
             raise RuntimeError("Motion Photo item sequence is invalid")
+        gain_bytes = _gain_map_length(image_bytes)
+        if f'Item:Length="{gain_bytes}"'.encode() not in output_path.read_bytes():
+            raise RuntimeError("Motion Photo does not declare the gain map's real length")
         if not verification["video_terminal"]:
             raise RuntimeError("Motion Photo video is not terminal")
 

@@ -23,6 +23,9 @@ def app1(payload):
     return b"\xff\xe1" + struct.pack(">H", len(full) + 2) + full
 
 
+FAKE_GAIN_MAP = b"\xff\xd8" + b"gain-map" * 60 + b"\xff\xd9"
+
+
 def fake_ultrahdr_jpeg():
     xmp = (
         b'<?xpacket begin="\xef\xbb\xbf"?>'
@@ -33,8 +36,17 @@ def fake_ultrahdr_jpeg():
         b'hdrgm:HDRCapacityMax="2.2"/></rdf:RDF>'
         b'</x:xmpmeta><?xpacket end="w"?>'
     )
-    mpf = b"\xff\xe2" + struct.pack(">H", 2 + 4) + b"MPF\x00"
-    return b"\xff\xd8" + app1(xmp) + mpf + b"\xff\xda\x00\x02" + b"image-scan-data" * 150 + b"\xff\xd9"
+    scan = b"\xff\xda\x00\x02" + b"image-scan-data" * 150 + b"\xff\xd9"
+    index = (
+        b"MM\x00*" + struct.pack(">IH", 8, 1)
+        + struct.pack(">HHII", 0xB002, 7, 32, 26) + struct.pack(">I", 0)
+    )
+    # Offsets in the MPF index count from its own TIFF header.
+    gain_offset = len(index) + 32 + len(scan)
+    index += struct.pack(">IIIHH", 0x030000, 0, 0, 0, 0)
+    index += struct.pack(">IIIHH", 0, len(FAKE_GAIN_MAP), gain_offset, 0, 0)
+    mpf = b"\xff\xe2" + struct.pack(">H", 2 + 4 + len(index)) + b"MPF\x00" + index
+    return b"\xff\xd8" + app1(xmp) + mpf + scan + FAKE_GAIN_MAP
 
 
 def fake_sdr_jpeg():
@@ -46,6 +58,25 @@ def fake_mp4():
 
 
 class MotionPhotoWriterTests(unittest.TestCase):
+    def test_gain_map_item_has_its_real_length(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            image, video, output = root / "u.jpg", root / "c.mp4", root / "IMG_1MP.jpg"
+            image.write_bytes(fake_ultrahdr_jpeg())
+            video.write_bytes(fake_mp4())
+            write_ultrahdr_motion_photo(image, video, output)
+            data = output.read_bytes()
+            self.assertIn(f'Item:Length="{len(FAKE_GAIN_MAP)}"'.encode(), data)
+            self.assertTrue(data.endswith(FAKE_GAIN_MAP + fake_mp4()))
+
+            # Files from v1.5.4 and earlier declare 0 and must still verify.
+            old = data.replace(f'Item:Length="{len(FAKE_GAIN_MAP)}"'.encode(), b'Item:Length="0"  ')
+            self.assertTrue(verify_ultrahdr_motion_photo(old)["valid"])
+
+            wrong = data.replace(f'Item:Length="{len(FAKE_GAIN_MAP)}"'.encode(), b'Item:Length="483"')
+            with self.assertRaisesRegex(ValueError, "does not locate"):
+                verify_ultrahdr_motion_photo(wrong)
+
     def test_builds_google_motion_photo_1_sdr_without_gainmap_or_legacy_offset(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

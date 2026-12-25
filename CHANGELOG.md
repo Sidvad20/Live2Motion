@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+- HDR is no longer dropped from iPhone photos that carry their own XMP, such as face regions or captions.
+- HDR is kept when the MakerNote headroom fields are missing or disagree with the headroom in the gain map's XMP, and when the gain map is not exactly half the photo's size.
+- Portrait HDR photos keep the right orientation instead of being tagged for a second rotation.
+- Turning on HDR after an SDR run converts those photos again, next to the SDR files, instead of skipping them as already done.
+- Ultra HDR Motion Photos declare the gain map's real length, so viewers can find it through the container directory.
+- Names given to avoid a clash now end in `MP.jpg`, which gallery apps need to recognise a Motion Photo.
+
 ### Changed
+- An HDR run now reports how many photos kept HDR, and gives the reason for each one saved as SDR. HDR in iPhone JPEG photos is still unsupported, but is now reported.
 - Ultra HDR conversion is about 38% faster per photo on Windows, with byte-identical output. It no longer writes a temporary file of about 100 MB for each 12 MP photo.
 - Batch reports are rewritten at most every two seconds instead of after every photo, which slowed down batches of thousands.
 - Replace the single-file Windows exe with an installer, `Live2Motion-Windows-x64-vX.Y.Z-Setup.exe`. The single-file exe unpacked about 200 MB on every launch before its window could open; the installed app is unpacked once and opens as fast as the portable ZIP. The licence texts are installed with the app, so the separate `-licenses.zip` is gone.
-
 
 ## v1.5.4
 

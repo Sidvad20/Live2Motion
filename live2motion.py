@@ -224,9 +224,11 @@ def convert(
     if not preserve_hdr:
         hdr_warning = "HDR preservation was disabled; converted as SDR."
     elif image_probe is not None and image_probe.hdr_candidate and not image_probe.hdr_validated:
+        reasons = " ".join(getattr(image_probe, "warnings", None) or [])
         hdr_warning = (
             f"HDR data was detected but could not be fully validated ({image_probe.kind}); "
             "converted using the source's decodable SDR rendition instead."
+            + (f" Reason: {reasons}" if reasons else "")
         )
     elif image_probe is not None and image_probe.hdr_candidate and image_probe.kind != "APPLE_HDR_HEIC_GAINMAP_VALIDATED":
         hdr_warning = (
@@ -355,6 +357,8 @@ def convert(
         "output": str(out),
         "profile": profile,
         "image_mode": image_mode,
+        "hdr_requested": preserve_hdr,
+        "hdr_detected": bool(image_probe is not None and image_probe.hdr_candidate),
         "hdr_warning": hdr_warning,
         "video_warning": video_warning,
     }

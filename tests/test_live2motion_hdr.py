@@ -40,6 +40,18 @@ class JpegProbeTests(unittest.TestCase):
         self.assertTrue(result.hdr_candidate)
         self.assertFalse(result.hdr_validated)
 
+    def test_iphone_jpeg_gain_map_is_reported_instead_of_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "IMG_1.JPG"
+            path.write_bytes(
+                jpeg_with_segments([(0xE2, b"MPF\x00" + b"x" * 8)])
+                + b"\xff\xd8 urn:com:apple:photo:2020:aux:hdrgainmap \xff\xd9"
+            )
+            result = hdr.probe_image(path)
+            self.assertEqual(result.kind, "APPLE_HDR_JPEG_GAINMAP")
+            self.assertTrue(result.hdr_candidate)
+            self.assertFalse(result.hdr_validated)
+
     def test_corrupt_jpeg_is_reported(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "broken.jpg"

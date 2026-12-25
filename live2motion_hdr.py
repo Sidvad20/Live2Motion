@@ -129,7 +129,8 @@ def _jpeg_app_segments(data: bytes) -> list[tuple[int, bytes]]:
 
 def _probe_jpeg(path: Path) -> ImageProbe:
     try:
-        segments = _jpeg_app_segments(path.read_bytes())
+        data = path.read_bytes()
+        segments = _jpeg_app_segments(data)
     except (OSError, ValueError) as exc:
         return ImageProbe(str(path), "CORRUPT_OR_INVALID", "JPEG", reason=str(exc))
 
@@ -153,6 +154,15 @@ def _probe_jpeg(path: Path) -> ImageProbe:
             hdr_candidate=True,
             reason="MPF and gain-map-related XMP markers were found; MPF entries and gain-map metadata still require structural validation.",
             warnings=["Candidate only: MPF offsets and HDR reconstruction have not been validated."],
+        )
+    # iPhones set to "Most Compatible" store the gain map as a second JPEG,
+    # described by XMP inside that JPEG rather than in the leading segments.
+    if has_mpf and APPLE_HDR_GAINMAP_AUX.encode() in data:
+        return ImageProbe(
+            str(path), "APPLE_HDR_JPEG_GAINMAP", "JPEG",
+            hdr_candidate=True,
+            reason="An Apple HDR gain map is embedded in this JPEG; only HEIC gain maps can be converted so far.",
+            warnings=["HDR from iPhone JPEG photos is not supported yet; only HEIC photos keep HDR."],
         )
     return ImageProbe(
         str(path), "SDR_JPEG", "JPEG",
@@ -185,9 +195,9 @@ def _probe_heif(path: Path) -> ImageProbe:
     apple_ids = aux.get("urn:com:apple:photo:2020:aux:hdrgainmap") or []
 
     if apple_ids:
-        from live2motion_apple_hdr import inspect_apple_gainmap
+        from live2motion_apple_hdr import inspect_apple_gainmap, read_gainmap_xmp
 
-        raw_fallback = path.read_bytes() if not info.get("xmp") else None
+        raw_fallback = read_gainmap_xmp(path, info)
         evidence = inspect_apple_gainmap(
             info, (int(width), int(height)), heif.get_aux_image,
             raw_file_bytes=raw_fallback,
