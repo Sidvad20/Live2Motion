@@ -52,6 +52,9 @@ jobs:
       - name: Smoke-test actual Ultra HDR encoding
         run: python tests/native_bridge_smoke.py build/ultrahdr/Release/live2motion_ultrahdr_bridge.exe
 
+      - name: Use the app window on made-up photos
+        run: python packaging/capture_gui.py window
+
       - name: Build portable GUI application
         run: python -m PyInstaller --noconfirm --clean Live2Motion.spec
 
@@ -122,9 +125,18 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            **Delta test build. Not a beta release.** Combines two unmerged changes for testing: the HDR reliability fix (PR 5), now including motion in Google Photos when Samsung compatibility is on, and faster Ultra HDR conversion (PR 7).
+            **Delta test build. Not a beta release.** Combines three unmerged changes for testing: HDR photos that also play motion (PR 5), faster HDR image conversion (PR 7) and a new app window (PR 8).
 
-            Download the `Live2Motion-delta` ZIP, extract it to a new folder and run `Live2Motion.exe`. The app still shows v1.5.4. Windows SmartScreen may warn because the exe is not signed. Third-party licence texts and notices are inside the ZIP.
+            **New**
+            - The app window is new. Drop a folder on it, or choose one, and your Live Photos fill the window. "Keep HDR" is on by default.
+            - HDR photos carry their video as H.264, which Google Photos needs to play it. Converting the video adds time to each HDR photo.
+            - The iPhone's camera, lens and software names are left out of converted photos, because Samsung Gallery did not play motion with them.
+
+            **Checked on a phone:** two HDR photos made with this HDR and video code played HDR and motion in Google Photos on a Galaxy S23 Ultra. The one without the iPhone names also played motion in Samsung Gallery.
+
+            **Not tried yet:** photos converted from original HEIC and MOV files by this packaged app, non-HDR photos without the iPhone names, dragging a folder in from Windows Explorer, and real iPhone HEIC folders in the new window.
+
+            Download the `Live2Motion-delta` ZIP, extract it to a new folder and run `Live2Motion.exe`. The app still shows v1.5.4. Keep your original photos and convert into a new, empty folder. Windows SmartScreen may warn because the exe is not signed. Third-party licence texts and notices are inside the ZIP.
 
             Built from commit ${{ github.sha }}.
           files: |
