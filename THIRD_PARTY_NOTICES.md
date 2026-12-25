@@ -50,10 +50,17 @@ This product includes Gain Map technology under license by Adobe.
 
 ## MediaPipe face models (Apache-2.0)
 
-"Find DP photos" uses the models of Google's MediaPipe Face Landmarker: face detector, face landmarks and face blendshapes, float16 version 1. They run on the PC, and no photo is uploaded. `packaging/pack_face_models.py` changed their file format to `_internal/live2motion_faces.npz`; the weights are unchanged. No MediaPipe code is included.
+"Find best photos" uses the models of Google's MediaPipe Face Landmarker: face detector, face landmarks and face blendshapes, float16 version 1. They run on the PC, and no photo is uploaded. `packaging/pack_models.py` changed their file format to `_internal/live2motion_models.npz`; the weights are unchanged. No MediaPipe code is included.
 
 - Licence text: `licenses/Apache-2.0.txt`
 - Source: https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task and https://github.com/google-ai-edge/mediapipe
+
+## NIMA picture model (Apache-2.0)
+
+"Find best photos" also uses idealo's NIMA aesthetic model (MobileNet), in the LiteRT Community's float16 conversion, to judge how good a whole picture looks. It runs on the PC too, and `packaging/pack_models.py` stores it in the same file with the weights unchanged. No code from either project is included.
+
+- Licence text: `licenses/Apache-2.0.txt`
+- Source: https://github.com/idealo/image-quality-assessment and https://huggingface.co/litert-community/NIMA-LiteRT
 
 ## Python runtime (PSF License)
 

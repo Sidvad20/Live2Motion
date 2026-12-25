@@ -3,7 +3,10 @@
 ## Unreleased
 
 ### Added
-- "Find DP photos" looks through the photos in the window for the ones that would make a good profile picture: a clear, sharp face with open eyes and good light, facing the camera. It shows the best first, one from each moment, cut square. Untick any you don't want and save the rest as JPEGs in `DP_Photos`, beside the converted photos. The photos are judged on the PC and never uploaded, and the originals are not changed.
+- "Find best photos" looks through the photos in the window and offers the best ones in two views:
+  - **DP**: a clear, sharp face with open eyes and good light, facing the camera, shown in a circle as an app would show it. Saved square in `DP_Photos`.
+  - **Instagram**: any kind of picture, with or without people, judged on how it looks as a whole, its sharpness, light and colour, and whether everyone's eyes are open. Shown in the 3:4 shape of a profile, and saved in `Instagram_Photos` at full size. Only photos taller or wider than Instagram allows are cut. HDR HEIC photos are saved as Ultra HDR.
+  - Both show the best first, one from each moment. Untick any you don't want and save the rest as JPEGs, beside the converted photos and without their location. The photos are judged on the PC and never uploaded, and the originals are not changed.
 
 ## v1.5.5
 

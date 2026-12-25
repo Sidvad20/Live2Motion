@@ -1,7 +1,7 @@
-"""Find faces and read their expression, on this PC, with nothing but numpy.
+"""Find faces, read their expression, and rate pictures, on this PC, with nothing but numpy.
 
-The models are Google's MediaPipe Face Landmarker (Apache-2.0), repacked by
-packaging/pack_face_models.py. Running them here instead of through a machine
+The models are Google's MediaPipe Face Landmarker and idealo's NIMA aesthetic
+model (both Apache-2.0), repacked by packaging/pack_models.py. Running them here instead of through a machine
 learning library keeps the app small and quick to open.
 """
 import json
@@ -20,7 +20,9 @@ import numpy as np  # noqa: E402
 if _ours:
     del os.environ["OPENBLAS_NUM_THREADS"]      # the converter's workers are not affected
 
-MODEL = Path(__file__).with_name("live2motion_faces.npz")
+MODEL = Path(__file__).with_name("live2motion_models.npz")
+
+SURE = .82              # people score .83 to .99, most other things under .8
 
 # The face points that the expression model looks at.
 EXPRESSION_POINTS = [
@@ -30,7 +32,8 @@ EXPRESSION_POINTS = [
     276, 282, 283, 284, 285, 288, 291, 293, 295, 296, 297, 300, 308, 310, 311, 312, 314, 317, 318, 321, 323, 324, 332, 334,
     336, 338, 356, 361, 362, 365, 373, 374, 375, 377, 378, 379, 380, 381, 382, 384, 385, 386, 387, 388, 389, 390, 397, 398,
     400, 402, 405, 409, 415, 454, 466, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477]
-BLINK, SMILE = (9, 10), (44, 45)        # left and right, in the expression model's answer
+# Where the expression model's answer holds each of these, left and right.
+BLINK, SMILE, LEFTWARD, RIGHTWARD, JAW_OPEN = (9, 10), (44, 45), (13, 16), (14, 15), 25
 
 
 # ---- the few operations the models are made of; pictures are height, width, channels
@@ -53,32 +56,33 @@ def _windows(x, kernel, stride, same, fill=0.0):
             yield i, j, x[:, i:i + (rows - 1) * stride[0] + 1:stride[0], j:j + (columns - 1) * stride[1] + 1:stride[1]]
 
 
-def _conv(x, weights, bias=None, *, stride, same, relu):
+def _conv(x, weights, bias=None, *, stride, same, top):
     out, high, wide, _ = weights.shape
     parts = [part for _i, _j, part in _windows(x, (high, wide), stride, same)]
     stacked = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=-1)
     y = stacked @ weights.reshape(out, -1).T
-    return _finish(y, bias, relu)
+    return _finish(y, bias, top)
 
 
-def _depthwise(x, weights, bias=None, *, stride, same, relu):
+def _depthwise(x, weights, bias=None, *, stride, same, top):
     y = 0
     for i, j, part in _windows(x, weights.shape[1:3], stride, same):
         y = y + part * weights[0, i, j]
-    return _finish(y, bias, relu)
+    return _finish(y, bias, top)
 
 
-def _finish(y, bias, relu):
+def _finish(y, bias, top):
+    """Add the bias, then keep values between 0 and top, unless that is None."""
     if bias is not None:
         y = y + bias
-    return np.maximum(y, 0) if relu else y
+    return y if top is None else np.clip(y, 0, top)
 
 
-def _max_pool(x, *, size, stride, same, relu):
+def _max_pool(x, *, size, stride, same, top):
     y = None
     for _i, _j, part in _windows(x, size, stride, same, -np.inf):
         y = part.copy() if y is None else np.maximum(y, part)
-    return _finish(y, None, relu)
+    return _finish(y, None, top)
 
 
 def _strided_slice(x, begin, end, step, *, shrink, **masks):
@@ -101,15 +105,16 @@ def _sigmoid(x):
 
 OPERATIONS = {
     "CONV_2D": _conv, "DEPTHWISE_CONV_2D": _depthwise, "MAX_POOL_2D": _max_pool, "STRIDED_SLICE": _strided_slice,
-    "ADD": lambda a, b, relu: _finish(a + b, None, relu), "SUB": lambda a, b, relu: _finish(a - b, None, relu),
-    "MUL": lambda a, b, relu: _finish(a * b, None, relu), "DIV": lambda a, b, relu: _finish(a / b, None, relu),
-    "CONCATENATION": lambda *parts, axis, relu: _finish(np.concatenate(parts, axis), None, relu),
+    "ADD": lambda a, b, top: _finish(a + b, None, top), "SUB": lambda a, b, top: _finish(a - b, None, top),
+    "MUL": lambda a, b, top: _finish(a * b, None, top), "DIV": lambda a, b, top: _finish(a / b, None, top),
+    "CONCATENATION": lambda *parts, axis, top: _finish(np.concatenate(parts, axis), None, top),
     "MEAN": lambda x, axes, keep: x.mean(tuple(np.atleast_1d(axes)), keepdims=keep),
     "SUM": lambda x, axes, keep: x.sum(tuple(np.atleast_1d(axes)), keepdims=keep),
     "PAD": lambda x, pads: np.pad(x, pads), "RESHAPE": lambda x, shape: x.reshape(_batch(x, shape)),
     "TRANSPOSE": lambda x, order: x.transpose(order), "RELU": lambda x: np.maximum(x, 0),
     "PRELU": lambda x, slope: np.where(x < 0, x * slope, x), "LOGISTIC": _sigmoid, "NEG": np.negative,
-    "SQRT": np.sqrt, "RSQRT": lambda x: 1 / np.sqrt(x), "SQUARED_DIFFERENCE": lambda a, b: (a - b) ** 2,
+    "FULLY_CONNECTED": lambda x, weights, bias, top: _finish(x @ weights.T, bias, top),
+    "SOFTMAX": lambda x: np.exp(x - x.max()) / np.exp(x - x.max()).sum(), "SQRT": np.sqrt, "RSQRT": lambda x: 1 / np.sqrt(x), "SQUARED_DIFFERENCE": lambda a, b: (a - b) ** 2,
 }
 
 
@@ -153,6 +158,8 @@ class Face:
     points: np.ndarray          # 478 points: x and y in picture pixels, z on the same scale
     blink: float                # 0 is open, 1 is shut; the more closed eye
     smile: float                # 0 to 1
+    away: float = 0.0           # how far the eyes look to a side, 0 to 1
+    mouth: float = 0.0          # how far the mouth is open, 0 to 1
 
     @property
     def box(self):
@@ -167,10 +174,11 @@ class Face:
         return max(right - left, bottom - top)
 
     @property
-    def turn(self):
-        """Degrees that the head is turned to a side, away from the camera."""
-        across = self.points[454] - self.points[234]        # from one ear to the other
-        return abs(math.degrees(math.atan2(across[2], math.hypot(across[0], across[1]))))
+    def frontal(self):
+        """1 when facing the camera, 0 in profile: how evenly the nose sits between the ears."""
+        nose, *ears = self.points[[1, 234, 454], :2]
+        near, far = sorted(float(np.hypot(*(nose - ear))) for ear in ears)
+        return near / max(far, 1e-6)
 
 
 def _anchors():
@@ -192,7 +200,7 @@ def _detect(image, regions):
     scores = _sigmoid(scores[..., 0])
     found = []
     for (left, top, side), box, score in zip(regions, boxes, scores):
-        good = score > .5
+        good = score > .4       # doubtful ones are checked again
         points = box[good].reshape(-1, 8, 2) / 128
         anchors = ANCHORS[good]
         middle, half, marks = points[:, 0] + anchors, points[:, 1] / 2, points[:, 2:] + anchors[:, None]
@@ -251,8 +259,16 @@ def find_faces(image, most=6):
         if all(_overlap(candidate, other) < .4 for other in kept):
             kept.append(candidate)
     kept.sort(key=lambda f: f[1] - f[3])
-    faces = [_study(image, candidate) for candidate in kept[:most]]
+    faces = [_study(image, candidate) for candidate in kept[:most * 2] if _sure(image, candidate)][:most]
     return sorted((f for f in faces if f), key=lambda f: -f.size)
+
+
+def _sure(image, candidate):
+    """Look again with the face at the size the model knows best. Dogs, wheels and bread fall away here."""
+    _score, left, top, right, bottom, *_marks = candidate
+    x, y, size = (left + right) / 2, (top + bottom) / 2, max(right - left, bottom - top)
+    regions = [(x - size * wide / 2, y - size * wide / 2, size * wide) for wide in (1.8, 2.6, 3.6)]
+    return max((f[0] for f in _detect(image, regions) if _overlap(f, candidate) > .5), default=0) >= SURE
 
 
 def _study(image, candidate):
@@ -281,4 +297,14 @@ def _study(image, candidate):
     placed[:, :2] = points[:, :2] @ matrix[:, :2].T + matrix[:, 2]
     placed[:, 2] = points[:, 2] * step
     shapes = networks()["expression"](placed[EXPRESSION_POINTS, :2][None].astype(np.float32))[0]
-    return Face(placed, float(max(shapes[i] for i in BLINK)), float(np.mean([shapes[i] for i in SMILE])))
+    both = lambda pair: float(np.mean([shapes[i] for i in pair]))
+    return Face(placed, float(max(shapes[i] for i in BLINK)), both(SMILE), max(both(LEFTWARD), both(RIGHTWARD)),
+                float(shapes[JAW_OPEN]))
+
+
+def rate_beauty(image):
+    """How people would rate an sRGB picture, from 1 to 10. Most photos get 4 to 6."""
+    from PIL import Image
+    small = image.resize((224, 224), Image.Resampling.BILINEAR, reducing_gap=3.0)
+    votes = networks()["beauty"](np.asarray(small, np.float32)[None] / 127.5 - 1)[0].ravel()
+    return float(votes @ np.arange(1, 11)) / float(votes.sum())

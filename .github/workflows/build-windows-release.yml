@@ -31,7 +31,7 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller==6.22.3
 
       - name: Check source syntax
-        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py live2motion_apple_hdr.py live2motion_ultrahdr.py live2motion_motion_photo.py live2motion_window.py live2motion_wall.py live2motion_previews.py live2motion_faces.py live2motion_portraits.py
+        run: python -m py_compile live2motion.py live2motion_workflow.py live2motion_gui.py live2motion_hdr.py live2motion_apple_hdr.py live2motion_ultrahdr.py live2motion_motion_photo.py live2motion_window.py live2motion_wall.py live2motion_previews.py live2motion_faces.py live2motion_picks.py
 
       - name: Run workflow regression tests
         run: python -m unittest discover -s tests -v

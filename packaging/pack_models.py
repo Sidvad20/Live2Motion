@@ -1,10 +1,12 @@
-"""Repack Google's MediaPipe face models so that the app can run them with numpy alone.
+"""Repack the models that judge photos, so that the app can run them with numpy alone.
 
-Usage: python packaging/pack_face_models.py face_landmarker.task live2motion_faces.npz
+Usage: python packaging/pack_models.py face_landmarker.task nima_aesthetic_fp16.tflite live2motion_models.npz
 
-Only needed to rebuild live2motion_faces.npz, which is kept in the repository.
-Needs `pip install tflite`. The models are Apache-2.0:
+Only needed to rebuild live2motion_models.npz, which is kept in the repository.
+Needs `pip install tflite`. The models are Apache-2.0: Google's MediaPipe Face
+Landmarker, and idealo's NIMA aesthetic model as converted by LiteRT Community.
 https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/nima_aesthetic_fp16.tflite
 """
 import io
 import json
@@ -46,6 +48,10 @@ def settings(op, kind):
         options = tflite.ReducerOptions()
         options.Init(raw.Bytes, raw.Pos)
         return {"keep": bool(options.KeepDims())}
+    elif kind == "FULLY_CONNECTED":
+        options = tflite.FullyConnectedOptions()
+        options.Init(raw.Bytes, raw.Pos)
+        found, activation = {}, options.FusedActivationFunction()
     elif kind == "STRIDED_SLICE":
         options = tflite.StridedSliceOptions()
         options.Init(raw.Bytes, raw.Pos)
@@ -53,8 +59,8 @@ def settings(op, kind):
         return {"begin_mask": options.BeginMask(), "end_mask": options.EndMask(), "shrink": options.ShrinkAxisMask()}
     else:
         return {}
-    assert activation in (0, 1), f"{kind} has an activation that is not supported: {activation}"
-    return {**found, "relu": activation == 1}
+    # No activation, RELU, or RELU6: the most that a value may be.
+    return {**found, "top": {0: None, 1: 1e30, 3: 6}[activation]}
 
 
 def pack(name, data, arrays):
@@ -84,11 +90,13 @@ def pack(name, data, arrays):
 
 
 def main():
-    source, target = sys.argv[1:]
+    faces, beauty, target = sys.argv[1:]
     arrays, plan = {}, {}
-    with zipfile.ZipFile(source) as task:
+    with zipfile.ZipFile(faces) as task:
         for name, file in MODELS.items():
             plan[name] = pack(name, task.read(file), arrays)
+    with open(beauty, "rb") as stream:
+        plan["beauty"] = pack("beauty", stream.read(), arrays)
     arrays["plan"] = np.frombuffer(json.dumps(plan).encode(), np.uint8)
     packed = io.BytesIO()
     np.savez_compressed(packed, **arrays)
